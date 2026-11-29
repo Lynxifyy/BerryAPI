@@ -1,15 +1,17 @@
 // Crash handling and safe mode. See include/berry/crash.h.
 //
-// The handler is async-signal-safe: it only calls write(), open() and the
-// backtrace(3) unwinder, never malloc or the logger. The startup counter is a
-// small file the handler increments before the report, so the next boot can
-// detect the crash.
+// The handler is async-signal-safe: it only calls open/read/lseek/ftruncate/
+// write/close and the backtrace(3) unwinder, never malloc, stdio, getenv or the
+// logger. Both file paths and the last log line are frozen snapshots taken
+// outside the handler. The startup counter is a small file the handler
+// increments before the report, so the next boot can detect the crash.
 #include "berry/crash.h"
 #include "berry/logger.h"
 
 #include <atomic>
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,11 @@ namespace {
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_safeMode{false};
 std::string g_reportPath;
+/// Fixed copies of the two paths the handler touches. They are filled in
+/// InstallCrashHandler(), before any signal action exists, so the handler never
+/// calls getenv() or constructs a std::string.
+char g_reportPathBuf[512] = {0};
+char g_counterPathBuf[512] = {0};
 stack_t g_oldStack{};
 struct sigaction g_oldActions[6];
 int g_signalCount = 0;
@@ -45,45 +52,109 @@ std::string CounterPath() {
   return std::string(tmp) + "/berry_startup_count";
 }
 
-/// Writes `s` with a single write() call (async-signal-safe).
+/// Copies `src` into `dst`, truncating with a terminator instead of
+/// overflowing. Called only outside the signal handler.
+void CopyPath(char* dst, size_t cap, const std::string& src) {
+  if (!dst || cap == 0) return;
+  const size_t n = src.size() < cap - 1 ? src.size() : cap - 1;
+  memcpy(dst, src.data(), n);
+  dst[n] = '\0';
+}
+
+/// Writes exactly `n` bytes, retrying EINTR. Async-signal-safe.
+void SafeWriteN(int fd, const char* s, size_t n) {
+  if (fd < 0 || !s) return;
+  while (n > 0) {
+    ssize_t r = write(fd, s, n);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      return;
+    }
+    if (r == 0) return;
+    s += r;
+    n -= (size_t)r;
+  }
+}
+
 void SafeWrite(int fd, const char* s) {
   if (fd < 0 || !s) return;
-  size_t n = strlen(s);
-  ssize_t r;
+  SafeWriteN(fd, s, strlen(s));
+}
+
+/// Decimal and hex formatting without stdio (snprintf is not specified to be
+/// async-signal-safe). Both write straight to `fd`.
+void WriteDec(int fd, unsigned long long v) {
+  char buf[24];
+  size_t i = sizeof buf;
   do {
-    r = write(fd, s, n);
-  } while (r < 0 && errno == EINTR);
+    buf[--i] = (char)('0' + (v % 10));
+    v /= 10;
+  } while (v != 0);
+  SafeWriteN(fd, buf + i, sizeof buf - i);
+}
+
+void WriteHex(int fd, unsigned long long v) {
+  static const char kHex[] = "0123456789abcdef";
+  char digits[16];
+  size_t n = 0;
+  do {
+    digits[n++] = kHex[v & 0xf];
+    v >>= 4;
+  } while (v != 0);
+  SafeWrite(fd, "0x");
+  char out[16];
+  for (size_t i = 0; i < n; ++i) out[i] = digits[n - 1 - i];
+  SafeWriteN(fd, out, n);
+}
+
+unsigned long long ParseDec(const char* s, size_t n) {
+  unsigned long long v = 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (s[i] < '0' || s[i] > '9') break;
+    v = v * 10 + (unsigned long long)(s[i] - '0');
+    if (v > 1000000000ULL) break;   // a corrupt counter must not wrap
+  }
+  return v;
+}
+
+const char* SignalName(int sig) {
+  switch (sig) {
+    case SIGSEGV: return "SIGSEGV (segmentation fault)";
+    case SIGBUS:  return "SIGBUS (bus error)";
+    case SIGABRT: return "SIGABRT (abort)";
+    case SIGILL:  return "SIGILL (illegal instruction)";
+    case SIGFPE:  return "SIGFPE (arithmetic fault)";
+    case SIGSYS:  return "SIGSYS (bad system call)";
+    default:      return "signal";
+  }
 }
 
 void SignalHandler(int sig, siginfo_t* info, void*) {
   // 1. Bump the consecutive-crash counter first, so even a crash inside the
-  //    report path is recorded.
+  //    report path is recorded. Every call below is async-signal-safe: open,
+  //    read, lseek, ftruncate, write, close, and fixed-buffer arithmetic only.
   {
-    const std::string cp = CounterPath();
-    int fd = open(cp.c_str(), O_RDWR | O_CREAT, 0600);
+    int fd = open(g_counterPathBuf, O_RDWR | O_CREAT, 0600);
     if (fd >= 0) {
-      char buf[16] = {0};
+      char buf[24] = {0};
       ssize_t n = read(fd, buf, sizeof buf - 1);
-      int count = 0;
-      if (n > 0) count = atoi(buf);
+      const unsigned long long count = n > 0 ? ParseDec(buf, (size_t)n) : 0;
       lseek(fd, 0, SEEK_SET);
       ftruncate(fd, 0);
-      char out[16];
-      int len = snprintf(out, sizeof out, "%d", count + 1);
-      ssize_t wr = write(fd, out, (size_t)len);
-      (void)wr;
+      WriteDec(fd, count + 1);
       close(fd);
     }
   }
 
-  int fd = open(g_reportPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  int fd = open(g_reportPathBuf, O_WRONLY | O_CREAT | O_TRUNC, 0600);
   if (fd >= 0) {
-    char line[256];
-    int n = snprintf(line, sizeof line, "BerryAPI crash: signal %d\n", sig);
-    if (n > 0) write(fd, line, (size_t)n);
+    SafeWrite(fd, "BerryAPI crash: ");
+    SafeWrite(fd, SignalName(sig));
+    SafeWrite(fd, "\n");
     if (info) {
-      n = snprintf(line, sizeof line, "fault address: %p\n", info->si_addr);
-      if (n > 0) write(fd, line, (size_t)n);
+      SafeWrite(fd, "fault address: ");
+      WriteHex(fd, (unsigned long long)(uintptr_t)info->si_addr);
+      SafeWrite(fd, "\n");
     }
 // backtrace(3) is a glibc facility. On Android it is only declared from API 33,
 // while the on-device build targets API 24, so the symbol would be undeclared
@@ -96,15 +167,14 @@ void SignalHandler(int sig, siginfo_t* info, void*) {
     int got = backtrace(frames, 64);
     backtrace_symbols_fd(frames, got, fd);
 #endif
-    // The last log lines, so a report shows what the host was doing.
-    const std::string last = Log::LastMessage();
+    // The last log line, from a fixed snapshot: no lock and no allocation, so
+    // a crash inside the logger cannot deadlock the handler.
+    char last[512] = {0};
+    Log::CopyLastMessageSignalSafe(last, sizeof last);
     SafeWrite(fd, "last log: ");
-    SafeWrite(fd, last.c_str());
+    SafeWrite(fd, last);
     SafeWrite(fd, "\n");
     close(fd);
-  }
-  if (g_reportPath != "/dev/null") {
-    // Also to stderr when the host captures it.
   }
 
   // Restore the default and re-raise so the process dies with the usual status
@@ -118,6 +188,10 @@ void SignalHandler(int sig, siginfo_t* info, void*) {
 bool InstallCrashHandler(const CrashHandlerConfig& cfg) {
   if (g_installed.load()) return true;
   g_reportPath = cfg.reportPath.empty() ? DefaultReportPath() : cfg.reportPath;
+  // Freeze the paths the handler will use. getenv()/std::string are not
+  // async-signal-safe, so they must run here, not inside SignalHandler.
+  CopyPath(g_reportPathBuf, sizeof g_reportPathBuf, g_reportPath);
+  CopyPath(g_counterPathBuf, sizeof g_counterPathBuf, CounterPath());
 
   // An alternate signal stack so a stack-overflow SIGSEGV (where the normal
   // stack is unusable) can still run the handler. A fixed 64 KiB: SIGSTKSZ is

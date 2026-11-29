@@ -29,7 +29,7 @@
 # Types: nil, bool, number, string, Actor, Vec3, Rgba, Widget, Task, HttpResult,
 #        Table (a structured value: a table/object of named fields)
 
-api_version 1.0.0
+api_version 1.1.0
 
 module Combat {
   capability combat
@@ -459,6 +459,10 @@ module Cosmetic {
   fn apply_preset(name: string) -> bool
   fn presets() -> string
   fn set_local_only(enabled: bool) -> nil
+  doc "Tunables for the procedural flap every cape gets, in the shape of Bedrock's `animation.player.cape`: `flap_strength` 0..3 scales the flutter, `wind_speed` 0..8 scales its rate, `max_angle` 1..179 bounds the pitch. The defaults are 1, 1, 110. A non-finite or out-of-range value is refused (returns false) and changes nothing."
+  fn set_cape_physics(flap_strength: number[0,3], wind_speed: number[0,8], max_angle: number[1,179]) -> bool
+  doc "The active cape tunables as {flap_strength, wind_speed, max_angle}."
+  fn cape_physics() -> Table
   doc "Reload local model packs from the pack directory, registering every valid *.pack.json. Returns the number of packs loaded; each pack is applied atomically (all its assets or none)."
   fn reload_packs() -> number
   doc "How many peers the client's LAN discovery has found this session, most recently seen first. 0 when discovery is off (the client was not configured to sync). Discovery only names peers — a loadout from one is still verified by the sync channel before anything is applied."

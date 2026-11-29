@@ -24,6 +24,10 @@ class BERRY_API Log {
   static void Error(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
   static void LogAt(LogLevel level, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
   static std::string LastMessage();
+  /// Copies the most recent formatted line into `out` (always NUL-terminated)
+  /// without allocating memory or taking a lock. Safe to call from a fatal
+  /// signal handler, where `LastMessage()` (which locks and allocates) is not.
+  static void CopyLastMessageSignalSafe(char* out, size_t cap);
   static void Capture(bool enabled);
 
   /// Suppresses the log's own output (stderr / logcat) while still recording the
@@ -68,6 +72,14 @@ class BERRY_API Log {
   static void VFormat(LogLevel level, const char* fmt, va_list args);
   static std::mutex mutex_;
   static std::string last_message_;
+  /// A fixed copy of the last line, published for a crash handler. The bytes
+  /// are atomic so a concurrent rewrite from the logging thread cannot race a
+  /// signal-handler read; the length is published after the bytes so a reader
+  /// never waits on this thread. A concurrent rewrite can only tear the
+  /// snapshot, never deadlock or invoke undefined behaviour.
+  static constexpr size_t kSignalSafeMax = 512;
+  static std::atomic<char> last_signal_[kSignalSafeMax];
+  static std::atomic<size_t> last_signal_len_;
   static bool capture_;
   static bool silent_;
   /// Atomic: the level is read on every log call (often off the worker thread)

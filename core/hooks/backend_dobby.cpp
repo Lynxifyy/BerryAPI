@@ -68,6 +68,20 @@ class DobbyBackend : public IHook {
 }  // namespace
 
 void HookManager::UseDobby() {
+  // Same lock as Backend()/BackendEmulateShim(): a concurrent reader must never
+  // see a deleted backend_ pointer. Hold it across the live-hook check and the
+  // delete so the pointer cannot change between them.
+  std::lock_guard<std::mutex> lk(backendMutex_);
+  // Swapping the backend while it owns live patches would orphan them: the old
+  // backend's `active_` map is the only record of the trampolines, so deleting
+  // it leaks every install and makes Uninstall impossible. Refuse until the
+  // caller has uninstalled/untracked them.
+  const size_t live = ActiveCount();
+  if (live != 0) {
+    Log::Error("HookManager::UseDobby: %zu hook(s) still installed; refusing swap",
+               live);
+    return;
+  }
   delete backend_;
   backend_ = new DobbyBackend();
 }

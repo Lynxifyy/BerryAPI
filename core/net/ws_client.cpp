@@ -158,13 +158,15 @@ u64 WsClientPool::Connect(const std::string& url, const CapabilitySet& granted,
     m.opcode = WsOpcodeName((u8)msg.opcode);
     m.binary = msg.opcode == WsOpcode::Binary;
     m.data.assign(msg.payload.begin(), msg.payload.end());
+    std::lock_guard<std::mutex> lk(self->stateMutex);
     self->inbox.push_back(std::move(m));
     while (self->inbox.size() > kMaxInbox) self->inbox.pop_front();
   });
   conn->sock->OnClose([weak](int, const std::string& reason) {
     std::shared_ptr<Conn> self = weak.lock();
     if (!self) return;
-    self->open = false;
+    self->open.store(false);
+    std::lock_guard<std::mutex> lk(self->stateMutex);
     self->error = reason;
   });
 
@@ -228,25 +230,34 @@ size_t WsClientPool::Pump() {
   size_t read = 0;
   for (auto& c : conns) {
     if (!c || !c->sock || !c->open.load()) continue;
-    const size_t before = c->inbox.size();
+    size_t before = 0;
+    {
+      std::lock_guard<std::mutex> lk(c->stateMutex);
+      before = c->inbox.size();
+    }
     c->sock->Pump();
-    if (!c->sock->IsOpen()) c->open = false;
-    read += c->inbox.size() - before;
+    if (!c->sock->IsOpen()) c->open.store(false);
+    std::lock_guard<std::mutex> lk(c->stateMutex);
+    if (c->inbox.size() > before) read += c->inbox.size() - before;
   }
   return read;
 }
 
 bool WsClientPool::Poll(u64 handle, WsClientMessage* out) {
   std::shared_ptr<Conn> c = Find(handle);
-  if (!c || c->inbox.empty()) return false;
-  if (out) *out = c->inbox.front();
+  if (!c) return false;
+  std::lock_guard<std::mutex> lk(c->stateMutex);
+  if (c->inbox.empty()) return false;
+  if (out) *out = std::move(c->inbox.front());
   c->inbox.pop_front();
   return true;
 }
 
 size_t WsClientPool::Pending(u64 handle) const {
   std::shared_ptr<Conn> c = Find(handle);
-  return c ? c->inbox.size() : 0;
+  if (!c) return 0;
+  std::lock_guard<std::mutex> lk(c->stateMutex);
+  return c->inbox.size();
 }
 
 bool WsClientPool::Close(u64 handle) {
@@ -292,7 +303,9 @@ std::string WsClientPool::Url(u64 handle) const {
 
 std::string WsClientPool::LastError(u64 handle) const {
   std::shared_ptr<Conn> c = Find(handle);
-  return c ? c->error : std::string();
+  if (!c) return {};
+  std::lock_guard<std::mutex> lk(c->stateMutex);
+  return c->error;
 }
 
 }  // namespace Berry

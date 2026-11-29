@@ -16,6 +16,10 @@ namespace Berry {
 
 std::mutex Log::mutex_;
 std::string Log::last_message_;
+std::atomic<char> Log::last_signal_[Log::kSignalSafeMax];
+std::atomic<size_t> Log::last_signal_len_{0};
+static_assert(std::atomic<char>::is_always_lock_free,
+              "crash snapshot needs lock-free char atomics");
 bool Log::capture_ = false;
 bool Log::silent_ = false;
 std::atomic<int> Log::level_{(int)LogLevel::Info};
@@ -108,6 +112,15 @@ std::string Log::LastMessage() {
   return last_message_;
 }
 
+void Log::CopyLastMessageSignalSafe(char* out, size_t cap) {
+  if (!out || cap == 0) return;
+  const size_t len = last_signal_len_.load(std::memory_order_acquire);
+  const size_t n = len < cap - 1 ? len : cap - 1;
+  for (size_t i = 0; i < n; ++i)
+    out[i] = last_signal_[i].load(std::memory_order_relaxed);
+  out[n] = '\0';
+}
+
 void Log::Capture(bool enabled) {
   std::lock_guard<std::mutex> lk(mutex_);
   capture_ = enabled;
@@ -158,6 +171,18 @@ void Log::VFormat(LogLevel level, const char* fmt, va_list args) {
     silent = silent_;
     json = jsonLines_;
     if (capture_) last_message_ = msg;
+    // Publish a fixed-size snapshot for the crash handler. The bytes are
+    // written before the length is stored, so a reader that sees the new
+    // length sees (at worst benignly torn) bytes rather than an uninitialised
+    // buffer. No allocation and no lock is taken on the reader side.
+    {
+      const size_t len = strlen(msg);
+      const size_t n = len < kSignalSafeMax - 1 ? len : kSignalSafeMax - 1;
+      for (size_t i = 0; i < n; ++i)
+        last_signal_[i].store(msg[i], std::memory_order_relaxed);
+      last_signal_[n].store('\0', std::memory_order_relaxed);
+      last_signal_len_.store(n, std::memory_order_release);
+    }
     // Keep a bounded ring for the in-game console (improvement 90).
     g_ring.push_back(Entry{level, msg});
     if (g_ring.size() > kMaxRing) g_ring.pop_front();

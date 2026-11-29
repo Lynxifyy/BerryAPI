@@ -818,9 +818,34 @@ void BerryClient::Detach() {
 void BerryClient::Tick(GameTick tick) {
   if (!attached_ || !script_ || !script_->host()) return;
   if (!worker_) return;
-  // The script's tick work runs on the worker, never the game thread. Capture
-  // the tick by value; the worker may run after this returns.
-  worker_->Post([this, tick]() { RunTickOnWorker(tick); });
+  // The script's tick work runs on the worker, never the game thread. Keep only
+  // the newest tick: a script slower than the tick rate should see current
+  // state on its next run, not replay a backlog of stale ticks.
+  pendingTick_.store(tick, std::memory_order_release);
+  if (tickInFlight_.exchange(true, std::memory_order_acq_rel)) {
+    tickQueued_.store(true, std::memory_order_release);
+    return;
+  }
+  if (!worker_->Post([this]() { RunTickLoopOnWorker(); })) {
+    tickInFlight_.store(false, std::memory_order_release);
+  }
+}
+
+void BerryClient::RunTickLoopOnWorker() {
+  for (;;) {
+    tickQueued_.store(false, std::memory_order_release);
+    RunTickOnWorker(pendingTick_.load(std::memory_order_acquire));
+
+    // Claim a tick that arrived during the run. If none did, release the
+    // in-flight flag and re-check once: a Tick can set tickQueued_ between the
+    // first exchange and the release, and losing that tick would stall the
+    // script until the next game tick.
+    if (!tickQueued_.exchange(false, std::memory_order_acq_rel)) {
+      tickInFlight_.store(false, std::memory_order_release);
+      if (!tickQueued_.exchange(false, std::memory_order_acq_rel)) return;
+      if (tickInFlight_.exchange(true, std::memory_order_acq_rel)) return;
+    }
+  }
 }
 
 void BerryClient::RunTickOnWorker(GameTick tick) {

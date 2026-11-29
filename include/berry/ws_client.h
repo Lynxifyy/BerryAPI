@@ -128,6 +128,12 @@ class BERRY_API WsClientPool {
     /// on the detach thread), so it is atomic rather than a plain bool.
     std::atomic<bool> open{false};
     std::string error;
+    /// Guards `inbox` and `error`. The pool is documented as thread-confined to
+    /// the script worker, but `CloseAll` may run on the detach thread and the
+    /// socket close callback then writes `error` there; taking the lock in both
+    /// the producer and every consumer makes that path well-defined instead of
+    /// relying on the caller never polling concurrently.
+    mutable std::mutex stateMutex;
   };
 
   /// Looks a handle up, returning a shared reference so a concurrent CloseAll

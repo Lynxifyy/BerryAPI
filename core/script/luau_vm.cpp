@@ -375,6 +375,12 @@ class LuauVm final : public IScriptVm {
   ScriptStatus Step(u64 /*budget*/, ScriptError* err) override {
     // Luau produces its terminal status inside Start/Resume; Step reports it so
     // the host's resume path (which drives through Step) sees the real outcome.
+    // Close the call here rather than in Resume: the host needs one Step to
+    // read a terminal resume result, but leaving inCall_ set afterwards would
+    // report a finished call as still running.
+    if (status_ != ScriptStatus::Running && status_ != ScriptStatus::Yielded) {
+      inCall_ = false;
+    }
     if (err) *err = lastError_;
     return status_;
   }
@@ -398,8 +404,10 @@ class LuauVm final : public IScriptVm {
     const int rawResume = lua_resume(call_, nullptr, 1);
     lua_singlestep(call_, 0);
     Categorize(rawResume);
-    // The host resumes through its Step-driven loop, so leave the call open for
-    // one Step() to report the status Categorize just computed.
+    // Keep the call open for exactly one Step(): the host's Drive loop starts
+    // at Running after a resume and reads the terminal status Categorize just
+    // computed from Step. Step() clears inCall_ once it reports that terminal
+    // status, so a completed resume does not leave the VM stuck inCall().
     inCall_ = true;
     return true;
   }

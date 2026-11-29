@@ -123,7 +123,9 @@ struct BERRY_API CosmeticAsset {
   /// placed rigidly by its static offset. A named clip makes the asset move on
   /// its own — a flapping cape, a spinning aura, a bobbing hat — layered on top
   /// of the bone transform, so two assets on the same bone can animate
-  /// differently.
+  /// differently. A Back-slot cape (or any asset tagged "cape") with an empty
+  /// value is resolved to the built-in flap clip at registration, so every cape
+  /// animates by default; see ApplyCapeDefaults.
   std::string animation;
   /// Playback rate for `animation` (1 = authored speed). Must be finite and
   /// positive; a bad value is refused at registration.
@@ -429,6 +431,42 @@ BERRY_API f32 CosmeticTrailMaxLag();
 BERRY_API CosmeticTrailPose CosmeticTrailingPose(f32 trail, const Vec3& velocity,
                                                  const Vec3& boneRotation);
 
+//----------------------------------------------------------------------------
+// Default cape behaviour.
+//----------------------------------------------------------------------------
+
+/// True when `asset` is a cape: it occupies the Back slot, or it carries the
+/// "cape" tag (a cape modelled in another slot still gets cape defaults). Used
+/// by the registry and the service so both apply the same rule.
+BERRY_API bool CosmeticAssetIsCape(const CosmeticAsset& asset);
+
+/// Applies the default cape behaviour to `asset` in place: a cape with no
+/// explicit clip gets the built-in flap (`builtin.cape.flap`), and a cape with
+/// no trail (0) gets a slack default so it sways. A non-cape and a cape that
+/// already names a clip are untouched. Called by CosmeticRegistry at
+/// registration, and idempotent.
+BERRY_API void ApplyCapeDefaults(CosmeticAsset& asset);
+
+/// The procedural flap shared by every default cape. It mirrors the shape of
+/// Bedrock's `Cape Animation v2` Molang curve (a speed-driven lean plus a
+/// multi-frequency sine flap and a vertical-velocity pitch term) without
+/// depending on Molang or a pack. Pure: the same inputs always yield the same
+/// pose, so a replay reproduces a cape exactly.
+///
+/// * `flapStrength` scales the oscillation amplitude (0 = no flutter).
+/// * `windSpeed` scales the oscillation frequency (0 = no flutter).
+/// * `maxAngle` bounds the pitch in degrees (clamped to [1,179] first).
+/// * `velocity` is the player's motion in blocks/second.
+/// * `timeSeconds` is the animation clock.
+///
+/// Returns an invalid pose for a stationary player, so a cloak hanging still is
+/// not pushed off its static attach transform. All values are sanitized; a
+/// non-finite input yields an invalid pose rather than a NaN rotation.
+BERRY_API CosmeticAnimPose CosmeticCapePhysicsPose(f32 flapStrength,
+                                                   f32 windSpeed, f32 maxAngle,
+                                                   const Vec3& velocity,
+                                                   f32 timeSeconds);
+
 /// Composes an asset's attach transform onto a bone transform. Exposed so the
 /// math is testable without a seam. This overload places the asset rigidly (no
 /// custom animation); the four-argument overload layers a clip's pose on top.
@@ -596,6 +634,17 @@ class BERRY_API CosmeticService {
   /// from draw item to renderer primitive is testable on its own.
   static bool DrawItem(Renderer& r, const CosmeticDrawItem& item);
 
+  //--- default cape physics -------------------------------------------------
+  /// Tunables for the procedural cape flap applied to every cape with no custom
+  /// animation source. Defaults are (1, 1, 110); `flapStrength` is bounded to
+  /// [0,3], `windSpeed` to [0,8], `maxAngle` to [1,179] degrees. A non-finite or
+  /// out-of-range value is refused and changes nothing. Bumping any value
+  /// invalidates the resolve cache, because the cached poses used the old ones.
+  bool SetCapePhysics(f32 flapStrength, f32 windSpeed, f32 maxAngle);
+  f32 capeFlapStrength() const { return capeFlap_.load(); }
+  f32 capeWindSpeed() const { return capeWind_.load(); }
+  f32 capeMaxAngle() const { return capeMaxAngle_.load(); }
+
   CosmeticStats stats() const;
 
   //--- offset cache ---------------------------------------------------------
@@ -632,6 +681,10 @@ class BERRY_API CosmeticService {
   /// source is bound, so the resolve's pose changes every frame and must not be
   /// cached. Reads only the seam pointer and the (immutable) registry.
   bool AnimationAppliesTo(const CosmeticLoadout& loadout) const;
+  /// True when `loadout` contains any cape, so its resolve depends on the
+  /// animation clock (the procedural flap samples it). Such a resolve is not
+  /// reusable across frames, which the cache enforces by keying on animTime.
+  bool CapePhysicsAppliesTo(const CosmeticLoadout& loadout) const;
 
   CosmeticSkeletonSource* skeleton_ = nullptr;
   CosmeticRenderSeam* seam_ = nullptr;
@@ -647,6 +700,11 @@ class BERRY_API CosmeticService {
   /// The custom-animation clock. Atomic: a script advances it on the worker
   /// while the render thread samples it. Advanced only by `AdvanceAnimations`.
   std::atomic<f32> animClock_{0.0f};
+  /// Default cape flap tunables. Atomic for the same reason as the clock: a
+  /// script writes them from the worker while the render thread resolves.
+  std::atomic<f32> capeFlap_{1.0f};
+  std::atomic<f32> capeWind_{1.0f};
+  std::atomic<f32> capeMaxAngle_{110.0f};
   mutable CosmeticStats stats_;
 
   /// One cached resolve, keyed by (raw, runtime) entity id; invalidated when
@@ -660,6 +718,10 @@ class BERRY_API CosmeticService {
   struct ResolveCacheEntry {
     u64 poseRevision = 0;
     Vec3 localVelocity;
+    /// The animation clock the entry was composed at. Only meaningful for a
+    /// loadout that contains a cape; a cape's procedural flap samples the clock,
+    /// so a cached entry is reused only while the clock is unchanged.
+    f32 animTime = 0.0f;
     std::string loadoutKey;
     std::vector<CosmeticDrawItem> items;
     std::list<std::pair<u64, u16>>::iterator lruIt;

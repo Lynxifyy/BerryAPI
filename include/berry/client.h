@@ -73,6 +73,7 @@
 #include "berry/voice_transport.h"
 #include "berry/ws_client.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -559,6 +560,10 @@ class BERRY_API BerryClient {
 
   /// Drives on_tick + the async pump on the worker. Posted by `Tick`.
   void RunTickOnWorker(GameTick tick);
+  /// Drains one coalesced tick run: executes the newest pending tick, then
+  /// repeats while another arrived during the run. Owns `tickInFlight_` for the
+  /// whole drain so a slow script cannot build a Post() backlog.
+  void RunTickLoopOnWorker();
 
   //--- owned services (declaration order is destruction-reverse order) ------
   std::unique_ptr<PerformanceGovernor> governor_;
@@ -669,6 +674,14 @@ class BERRY_API BerryClient {
   std::unique_ptr<ScriptLoader> loader_;
   std::unique_ptr<LoadedScript> script_;
   std::unique_ptr<ScriptWorker> worker_;
+
+  // Tick coalescing: `pendingTick_` always holds the newest tick seen, and at
+  // most one drain is in flight on the worker. A tick that arrives mid-run sets
+  // `tickQueued_` instead of posting another lambda, so a script slower than the
+  // game tick cannot accumulate an unbounded queue of stale ticks.
+  std::atomic<i64> pendingTick_{0};
+  std::atomic<bool> tickInFlight_{false};
+  std::atomic<bool> tickQueued_{false};
 
   // Borrowed; the World module owns the handle and outlives this.
   WorldHandle* world_ = nullptr;

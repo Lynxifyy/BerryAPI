@@ -365,6 +365,144 @@ static void TestComposeAttachTrailing() {
   CHECK(Near(rigid.rotation.x, 0.0f));
 }
 
+// Cape defaults: every Back-slot cape (or any asset tagged "cape") that names
+// no clip gets the built-in flap and a slack trail, while a hat and a cape that
+// already authored its own clip are left exactly as registered.
+static void TestCapeDefaults() {
+  FreshRegistry();
+  CosmeticError err = CosmeticError::Ok;
+
+  CosmeticAsset plain;
+  plain.id = "t.cape.plain";
+  plain.slot = CosmeticSlot::Back;
+  CHECK(CosmeticRegistry::Instance().Register(plain, &err));
+
+  CosmeticAsset got;
+  CHECK(CosmeticRegistry::Instance().Find("t.cape.plain", &got));
+  CHECK(got.animation == "builtin.cape.flap");
+  CHECK(got.trail > 0.0f);
+
+  // A hat is not a cape and stays rigid.
+  CosmeticAsset hat;
+  hat.id = "t.hat.plain";
+  hat.slot = CosmeticSlot::Head;
+  CHECK(CosmeticRegistry::Instance().Register(hat, &err));
+  CHECK(CosmeticRegistry::Instance().Find("t.hat.plain", &got));
+  CHECK(got.animation.empty());
+  CHECK(Near(got.trail, 0.0f));
+
+  // Tagged as a cape even though it uses another slot.
+  CosmeticAsset tagged;
+  tagged.id = "t.cape.tagged";
+  tagged.slot = CosmeticSlot::Body;
+  tagged.tags = {"cape"};
+  CHECK(CosmeticRegistry::Instance().Register(tagged, &err));
+  CHECK(CosmeticRegistry::Instance().Find("t.cape.tagged", &got));
+  CHECK(got.animation == "builtin.cape.flap");
+
+  // An authored clip and trail are preserved.
+  CosmeticAsset authored;
+  authored.id = "t.cape.authored";
+  authored.slot = CosmeticSlot::Back;
+  authored.animation = "pack.cape.wave";
+  authored.trail = 0.25f;
+  CHECK(CosmeticRegistry::Instance().Register(authored, &err));
+  CHECK(CosmeticRegistry::Instance().Find("t.cape.authored", &got));
+  CHECK(got.animation == "pack.cape.wave");
+  CHECK(Near(got.trail, 0.25f));
+
+  // The same rule applies to an atomic pack batch.
+  CosmeticAsset batchCape;
+  batchCape.id = "t.cape.batch";
+  batchCape.slot = CosmeticSlot::Back;
+  CHECK(CosmeticRegistry::Instance().RegisterAll({batchCape}, &err));
+  CHECK(CosmeticRegistry::Instance().Find("t.cape.batch", &got));
+  CHECK(got.animation == "builtin.cape.flap");
+}
+
+// The procedural flap is pure and bounded: still air/player is a no-op, motion
+// produces a positive pitch inside the configured bound, and bad input is
+// refused rather than propagated as NaN.
+static void TestCapePhysicsPose() {
+  const Vec3 still(0, 0, 0);
+  CHECK(!CosmeticCapePhysicsPose(1.0f, 1.0f, 110.0f, still, 0.5f).valid);
+
+  const Vec3 sprint(CosmeticTrailFullSpeed(), 0, 0);
+  const CosmeticAnimPose p = CosmeticCapePhysicsPose(1.0f, 1.0f, 110.0f, sprint, 0.3f);
+  CHECK(p.valid);
+  CHECK(p.rotation.x >= 0.0f && p.rotation.x <= 110.0f);
+  CHECK(Near(p.scale, 1.0f));
+
+  // Falling adds to the pitch; rising subtracts (but never below zero).
+  const CosmeticAnimPose falling =
+      CosmeticCapePhysicsPose(1.0f, 1.0f, 110.0f, Vec3(0, -8, 0), 0.3f);
+  const CosmeticAnimPose rising =
+      CosmeticCapePhysicsPose(1.0f, 1.0f, 110.0f, Vec3(0, 8, 0), 0.3f);
+  CHECK(falling.rotation.x > rising.rotation.x);
+  CHECK(rising.rotation.x >= 0.0f);
+
+  // A smaller angle bound is respected, and a non-finite input is a no-op.
+  const CosmeticAnimPose small =
+      CosmeticCapePhysicsPose(3.0f, 8.0f, 10.0f, sprint, 0.7f);
+  CHECK(small.valid);
+  CHECK(small.rotation.x <= 10.0f);
+  CHECK(!CosmeticCapePhysicsPose(NAN, 1.0f, 110.0f, sprint, 0.3f).valid);
+  CHECK(!CosmeticCapePhysicsPose(1.0f, 1.0f, 110.0f, Vec3(NAN, 0, 0), 0.3f).valid);
+}
+
+// The service drives the flap from the injected velocity and keys its resolve
+// cache on the animation clock, so a cape never freezes between frames.
+static void TestServiceCapePhysics() {
+  FreshRegistry();
+  CosmeticError err = CosmeticError::Ok;
+  CosmeticAsset cape;
+  cape.id = "t.cape.flap";
+  cape.slot = CosmeticSlot::Back;
+  CHECK(CosmeticRegistry::Instance().Register(cape, &err));
+
+  CosmeticService svc;
+  Berry::Test::ShimSkeleton skel;
+  Berry::Test::CaptureCosmeticSeam seam;
+  Berry::Test::ShimVelocity vel;
+  svc.SetSkeletonSource(&skel);
+  svc.SetRenderSeam(&seam);
+  svc.SetVelocitySource(&vel);
+  CHECK(svc.Equip("t.cape.flap"));
+  vel.value = Vec3(CosmeticTrailFullSpeed(), 0, 0);
+
+  const EntityId e{301, 7};
+  CHECK(svc.PresentLocal(e) == 1);
+  CHECK(seam.items.size() == 1);
+  CHECK(seam.items[0].rotation.x > 0.0f);
+
+  // Same clock: the resolve is reused.
+  seam.Clear();
+  CHECK(svc.PresentLocal(e) == 1);
+  CHECK(svc.stats().cacheHits == 1);
+
+  // Advancing the clock changes the flap, so the cached resolve is stale.
+  svc.AdvanceAnimations(0.2f);
+  seam.Clear();
+  CHECK(svc.PresentLocal(e) == 1);
+  CHECK(svc.stats().cacheMisses >= 2);
+
+  // Tunables are validated; a refused value changes nothing.
+  const f32 flap = svc.capeFlapStrength();
+  const f32 wind = svc.capeWindSpeed();
+  const f32 maxAngle = svc.capeMaxAngle();
+  CHECK(!svc.SetCapePhysics(-1.0f, 1.0f, 110.0f));
+  CHECK(!svc.SetCapePhysics(1.0f, 9.0f, 110.0f));
+  CHECK(!svc.SetCapePhysics(1.0f, 1.0f, 0.0f));
+  CHECK(!svc.SetCapePhysics(NAN, 1.0f, 110.0f));
+  CHECK(Near(svc.capeFlapStrength(), flap));
+  CHECK(Near(svc.capeWindSpeed(), wind));
+  CHECK(Near(svc.capeMaxAngle(), maxAngle));
+  CHECK(svc.SetCapePhysics(2.0f, 3.0f, 80.0f));
+  CHECK(Near(svc.capeFlapStrength(), 2.0f));
+  CHECK(Near(svc.capeWindSpeed(), 3.0f));
+  CHECK(Near(svc.capeMaxAngle(), 80.0f));
+}
+
 // The service injects the local velocity source into bones that do not report
 // their own motion, so a skeleton-only seam still gets trailing sway.
 static void TestServiceVelocityInjection() {
@@ -1042,6 +1180,24 @@ static void TestCosmeticBindings() {
         ScriptStatus::Ok);
   CHECK(!svc.localOnly());
 
+  // Cape physics is validated at the binding too: a good triple applies, an
+  // out-of-range one is refused with an error, and the read-back matches.
+  CHECK(CallBinding(bindings, "cosmetic.set_cape_physics",
+                    {ScriptValue::Num(1.5), ScriptValue::Num(2),
+                     ScriptValue::Num(90)},
+                    {"cosmetic"}, &out) == ScriptStatus::Ok);
+  CHECK(out.IsBool() && out.Truthy());
+  CHECK(Near(svc.capeFlapStrength(), 1.5f));
+  CHECK(CallBinding(bindings, "cosmetic.set_cape_physics",
+                    {ScriptValue::Num(-1), ScriptValue::Num(1),
+                     ScriptValue::Num(110)},
+                    {"cosmetic"}, &out) == ScriptStatus::Error);
+  CHECK(CallBinding(bindings, "cosmetic.cape_physics", {}, {"cosmetic"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(out.IsTable());
+  CHECK(Near((f32)out.Field("flap_strength")->AsNumber(), 1.5f));
+  CHECK(Near((f32)out.Field("max_angle")->AsNumber(), 90.0f));
+
   // A missing service makes every cosmetic binding fail closed.
   ScriptApi::Services none;
   ScriptApi bare(none);
@@ -1479,6 +1635,9 @@ static void TestPackAnimationFields() {
 
 int main() {
   TestRegistryFailClosed();
+  TestCapeDefaults();
+  TestCapePhysicsPose();
+  TestServiceCapePhysics();
   TestBuiltins();
   TestLoadoutExclusivity();
   TestLoadoutCanonicalRoundTrip();

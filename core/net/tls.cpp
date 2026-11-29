@@ -34,9 +34,12 @@ bool g_caOk = false;
 /// build can drop in its own path without touching this code.
 const char* DefaultCaBundle() {
   static const char* kCandidates[] = {
+      // Android 14+ keeps the updatable Conscrypt root store in the APEX; it
+      // contains the merged system + updatable anchors, so prefer it.
+      "/apex/com.android.conscrypt/cacerts",
+      "/system/etc/security/cacerts",         // Android (a directory)
       "/etc/ssl/certs/ca-certificates.crt",   // Debian/Ubuntu/Alpine
       "/etc/pki/tls/certs/ca-bundle.crt",     // RHEL/Fedora
-      "/system/etc/security/cacerts",         // Android (a directory)
       "/etc/ssl/cert.pem",                    // BSD/macOS
   };
   for (const char* p : kCandidates) {
@@ -50,20 +53,31 @@ std::string g_caPath = DefaultCaBundle();
 /// An extra CA directory to load in addition to the bundle (improvement 43),
 /// e.g. "/system/etc/security/cacerts" on Android.
 std::string g_caDir;
+/// Bounds retries of a failed store load: a transient failure (a store that is
+/// not mounted yet) is retried, but a permanently unreadable store cannot make
+/// every Connect pay for a full directory parse.
+constexpr unsigned kMaxTrustStoreLoadAttempts = 3;
+unsigned g_caAttempts = 0;
 /// Per-host SPKI pins (improvement 42): lowercase hex SHA-256 of the leaf
 /// certificate's DER SubjectPublicKeyInfo.
 std::map<std::string, std::vector<std::string>> g_pins;
 
 /// Loads the CA chain at `path` (a PEM bundle or a directory of certs, which
 /// is what Android uses) into the process-wide chain. Returns false when the
-/// store cannot be read or yields no certificates. Idempotent.
+/// store cannot be read or yields no certificates. A failed load is retried a
+/// bounded number of times; success is latched.
 bool EnsureTrustStoreLoaded() {
   std::lock_guard<std::mutex> lk(g_caMutex);
-  if (g_caLoaded) return g_caOk;
+  if (g_caOk) return true;
+  if (g_caAttempts >= kMaxTrustStoreLoadAttempts) return false;
+  // A previous attempt may have appended partial anchors; start from a clean
+  // chain so the retry does not leak or double-count them.
+  if (g_caLoaded) mbedtls_x509_crt_free(&g_caChain);
+  mbedtls_x509_crt_init(&g_caChain);
   g_caLoaded = true;
+  ++g_caAttempts;
   g_caOk = false;
 
-  mbedtls_x509_crt_init(&g_caChain);
   int ret = mbedtls_x509_crt_parse_path(&g_caChain, g_caPath.c_str());
   if (ret < 0) {
     // A directory parse also handles a bundle file poorly; try it as a file.
@@ -75,10 +89,22 @@ bool EnsureTrustStoreLoaded() {
   if (!g_caDir.empty()) {
     mbedtls_x509_crt_parse_path(&g_caChain, g_caDir.c_str());
   }
+#if defined(__ANDROID__)
+  // Android can expose roots in both the APEX (updatable) and the system
+  // directory. Load both so a device that keeps either one works, without
+  // depending on which candidate DefaultCaBundle() happened to pick.
+  for (const char* d : {"/apex/com.android.conscrypt/cacerts",
+                        "/system/etc/security/cacerts"}) {
+    if (g_caPath != d && g_caDir != d) {
+      mbedtls_x509_crt_parse_path(&g_caChain, d);
+    }
+  }
+#endif
   // A chain with no anchors cannot verify anything; treat "nothing loaded" as
   // failure so Connect refuses rather than trusting anything.
   if (ret < 0 && !g_caChain.next && !g_caChain.raw.p) return false;
   g_caOk = true;
+  g_caAttempts = 0;
   return true;
 }
 
@@ -90,6 +116,7 @@ void ResetTrustStore() {
   }
   g_caLoaded = false;
   g_caOk = false;
+  g_caAttempts = 0;
 }
 
 }  // namespace

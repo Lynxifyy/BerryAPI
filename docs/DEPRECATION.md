@@ -21,7 +21,7 @@ what this document is about.
 `api/berry.idl` opens with a single declaration:
 
 ```
-api_version 1.0.0
+api_version 1.1.0
 ```
 
 `tools/idlgen.py` reads it and emits `Berry::api::ScriptApiVersion()`. That is

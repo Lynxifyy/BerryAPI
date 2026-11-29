@@ -74,6 +74,8 @@ struct GlProcs {
   void (*(glDeleteShader))(uint32_t);
   void (*(glBindAttribLocation))(uint32_t, uint32_t, const char*);
   int32_t (*(glGetUniformLocation))(uint32_t, const char*);
+  void (*(glGetIntegerv))(uint32_t, int32_t*);
+  uint8_t (*(glIsEnabled))(uint32_t);
 };
 
 constexpr int32_t  kGlArrayBuffer      = 0x8892;
@@ -89,6 +91,13 @@ constexpr uint32_t kGlCompileStatus    = 0x8B81;
 constexpr uint32_t kGlLinkStatus       = 0x8B82;
 constexpr uint32_t kGlVertexShader     = 0x8B31;
 constexpr uint32_t kGlFragmentShader   = 0x8B30;
+
+// Overlay state saved before a present and restored afterwards.
+constexpr uint32_t kGlViewport          = 0x0BA2;
+constexpr uint32_t kGlCurrentProgram    = 0x8B8D;
+constexpr uint32_t kGlVertexArrayBinding = 0x85B5;
+constexpr uint32_t kGlBlendSrcRgb       = 0x80C9;
+constexpr uint32_t kGlBlendDstRgb       = 0x80CA;
 
 // EGL enums for SurfaceSize(). EGL_DRAW = 0x3059, EGL_WIDTH = 0x3057,
 // EGL_HEIGHT = 0x3056.
@@ -173,9 +182,18 @@ class GlesOverlayBackend final : public IRenderBackend {
     Load("glDeleteShader", &gl_.glDeleteShader);
     Load("glBindAttribLocation", &gl_.glBindAttribLocation);
     Load("glGetUniformLocation", &gl_.glGetUniformLocation);
+    Load("glGetIntegerv",  &gl_.glGetIntegerv);
+    Load("glIsEnabled",    &gl_.glIsEnabled);
 
     if (!gl_.glShaderSource || !gl_.glGenBuffers || !gl_.glDrawArrays) {
       Log::Warn("GlesBackend: partial GLES2 symbols — overlay disabled");
+      return false;
+    }
+    // Start() creates and binds a VAO unconditionally, so all three VAO entry
+    // points must exist before the backend is allowed to run.
+    if (!gl_.glGenVertexArrays || !gl_.glBindVertexArray ||
+        !gl_.glDeleteVertexArrays) {
+      Log::Warn("GlesBackend: no vertex-array objects — overlay disabled");
       return false;
     }
     return true;
@@ -236,6 +254,23 @@ class GlesOverlayBackend final : public IRenderBackend {
   /// matter how many primitives the script queued.
   void PresentBatch(const DrawBatch& batch, const Vec2& screenSize) override {
     if (!running_ || !EnsureProgram()) return;
+
+    // Save the engine's GL state before changing it. The overlay draws into the
+    // engine's current framebuffer, so every value it overwrites must be put
+    // back or the engine's next draw inherits the overlay's viewport/program.
+    int32_t prevViewport[4] = {0, 0, 0, 0};
+    int32_t prevProgram = 0, prevVao = 0;
+    int32_t prevBlendSrc = (int32_t)kGlSrcAlpha, prevBlendDst = (int32_t)kGlOneMinusSrcAlpha;
+    bool hadBlend = false;
+    if (gl_.glGetIntegerv) {
+      gl_.glGetIntegerv(kGlViewport, prevViewport);
+      gl_.glGetIntegerv(kGlCurrentProgram, &prevProgram);
+      gl_.glGetIntegerv(kGlVertexArrayBinding, &prevVao);
+      gl_.glGetIntegerv(kGlBlendSrcRgb, &prevBlendSrc);
+      gl_.glGetIntegerv(kGlBlendDstRgb, &prevBlendDst);
+    }
+    if (gl_.glIsEnabled) hadBlend = gl_.glIsEnabled(kGlBlend) != 0;
+
     if (screenSize.x > 0 && screenSize.y > 0) {
       const int32_t vw = (int32_t)(screenSize.x * renderScale_);
       const int32_t vh = (int32_t)(screenSize.y * renderScale_);
@@ -256,6 +291,16 @@ class GlesOverlayBackend final : public IRenderBackend {
       Upload(batch.lines);
       gl_.glDrawArrays(kGlLines, 0, (int32_t)batch.lines.size());
     }
+
+    // Restore the engine's state.
+    if (gl_.glGetIntegerv) {
+      gl_.glViewport(prevViewport[0], prevViewport[1], prevViewport[2],
+                     prevViewport[3]);
+      gl_.glUseProgram((uint32_t)prevProgram);
+      gl_.glBindVertexArray((uint32_t)prevVao);
+      gl_.glBlendFunc((uint32_t)prevBlendSrc, (uint32_t)prevBlendDst);
+    }
+    if (gl_.glIsEnabled && !hadBlend) gl_.glDisable(kGlBlend);
   }
 
  private:
@@ -279,15 +324,26 @@ class GlesOverlayBackend final : public IRenderBackend {
   bool EnsureProgram() {
     if (program_) return true;
     const uint32_t vs = Compile(kGlVertexShader, g_vertexSrc);
+    if (!vs) return false;
     const uint32_t fs = Compile(kGlFragmentShader, g_fragmentSrc);
-    if (!vs || !fs) return false;
+    if (!fs) {
+      gl_.glDeleteShader(vs);
+      return false;
+    }
     program_ = gl_.glCreateProgram ? gl_.glCreateProgram() : 0;
-    if (!program_) return false;
+    if (!program_) {
+      gl_.glDeleteShader(vs);
+      gl_.glDeleteShader(fs);
+      return false;
+    }
     gl_.glAttachShader(program_, vs);
     gl_.glAttachShader(program_, fs);
     gl_.glBindAttribLocation(program_, 0, "aPos");
     gl_.glBindAttribLocation(program_, 1, "aColor");
     gl_.glLinkProgram(program_);
+    // The program keeps its own reference; delete the shader objects now.
+    gl_.glDeleteShader(vs);
+    gl_.glDeleteShader(fs);
     int32_t ok = 0;
     gl_.glGetProgramiv(program_, kGlLinkStatus, &ok);
     if (!ok) {

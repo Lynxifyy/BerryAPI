@@ -1,6 +1,6 @@
 {
-  "api_version": "1.0.0",
-  "binding_count": 493,
+  "api_version": "1.1.0",
+  "binding_count": 495,
   "capabilities": [
     {
       "capability": "audio",
@@ -80,6 +80,8 @@
             "cosmetic.apply_preset",
             "cosmetic.presets",
             "cosmetic.set_local_only",
+            "cosmetic.set_cape_physics",
+            "cosmetic.cape_physics",
             "cosmetic.reload_packs",
             "cosmetic.peers",
             "cosmetic.peer",

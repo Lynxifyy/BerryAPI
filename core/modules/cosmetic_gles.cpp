@@ -11,9 +11,12 @@
 // so a retired handle is never reused.
 //
 // It draws into the *game's* current framebuffer with a depth-tested, blended
-// pass, restoring the GL state it changed (blend, depth mask, cull) so the
-// engine's own draw is unaffected. Fail closed: a missing symbol, a zero
-// handle, or an unloaded mesh leaves the item undrawn.
+// pass, restoring every piece of GL state it changes (program, buffers, active
+// texture and its 2D binding, blend enable and factors, depth test and mask,
+// cull face, viewport and — when the context supports it — the vertex array)
+// so the engine's own draw is unaffected. Shader objects are deleted once the
+// program is linked. Fail closed: a missing symbol, a zero handle, or an
+// unloaded mesh leaves the item undrawn.
 
 #include "berry/cosmetic_device.h"
 #include "berry/logger.h"
@@ -73,6 +76,14 @@ struct GlProcs {
   void (*(glDepthMask))(uint8_t);
   void (*(glCullFace))(uint32_t);
   void (*(glGetIntegerv))(uint32_t, int32_t*);
+  uint8_t (*(glIsEnabled))(uint32_t);
+
+  // Vertex-array objects are an ES3 feature. They are optional here: on a
+  // GLES2-only context the draws fall back to mutating the game's bound
+  // attribute state, which the caller is told about in the header.
+  void (*(glGenVertexArrays))(int32_t, uint32_t*);
+  void (*(glBindVertexArray))(uint32_t);
+  void (*(glDeleteVertexArrays))(int32_t, const uint32_t*);
 };
 
 // GL enums (GLES2).
@@ -102,6 +113,17 @@ constexpr uint32_t kFragmentShader = 0x8B30;
 constexpr uint32_t kSrcAlpha      = 0x0302;
 constexpr uint32_t kOneMinusSrcAlpha = 0x0303;
 constexpr uint32_t kBack          = 0x0405;
+
+// State this backend saves before a draw and restores after it.
+constexpr uint32_t kCurrentProgram   = 0x8B8D;
+constexpr uint32_t kArrayBufferBinding = 0x8894;
+constexpr uint32_t kElementBufferBinding = 0x8895;
+constexpr uint32_t kActiveTexture    = 0x84E0;
+constexpr uint32_t kTextureBinding2D = 0x8069;
+constexpr uint32_t kBlendSrcRgb      = 0x80C9;
+constexpr uint32_t kBlendDstRgb      = 0x80CA;
+constexpr uint32_t kDepthWriteMask   = 0x0B72;
+constexpr uint32_t kVertexArrayBinding = 0x85B5;
 
 const char* kVertSrc =
     "attribute vec3 aPos;\n"
@@ -181,6 +203,10 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     Load("glDepthMask", &gl_.glDepthMask);
     Load("glCullFace", &gl_.glCullFace);
     Load("glGetIntegerv", &gl_.glGetIntegerv);
+    Load("glIsEnabled", &gl_.glIsEnabled);
+    Load("glGenVertexArrays", &gl_.glGenVertexArrays);
+    Load("glBindVertexArray", &gl_.glBindVertexArray);
+    Load("glDeleteVertexArrays", &gl_.glDeleteVertexArrays);
 
     if (!gl_.glDrawElements || !gl_.glBufferData || !gl_.glTexImage2D) {
       Log::Warn("CosmeticGles: partial GLES2 symbols — mesh path off");
@@ -210,6 +236,40 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     uint32_t tex = 0;
     if (texture && texture->valid()) tex = TextureFor(item.texture, *texture);
 
+    // Save the game's GL state before changing it. The backend draws directly
+    // into the engine's current framebuffer, so every binding and enable bit
+    // it touches must be put back or the engine's next draw inherits it.
+    int32_t prevProg = 0, prevArrayBuf = 0, prevElemBuf = 0;
+    int32_t prevActiveTex = (int32_t)kTexture0, prevTex = 0;
+    int32_t prevBlendSrc = (int32_t)kSrcAlpha, prevBlendDst = (int32_t)kOneMinusSrcAlpha;
+    int32_t prevDepthMask = 1;
+    uint32_t prevVao = 0;
+    bool hadBlend = false, hadDepth = false, hadCull = false;
+    if (gl_.glGetIntegerv) {
+      gl_.glGetIntegerv(kCurrentProgram, &prevProg);
+      gl_.glGetIntegerv(kArrayBufferBinding, &prevArrayBuf);
+      gl_.glGetIntegerv(kElementBufferBinding, &prevElemBuf);
+      gl_.glGetIntegerv(kActiveTexture, &prevActiveTex);
+      gl_.glGetIntegerv(kTextureBinding2D, &prevTex);
+      gl_.glGetIntegerv(kBlendSrcRgb, &prevBlendSrc);
+      gl_.glGetIntegerv(kBlendDstRgb, &prevBlendDst);
+      gl_.glGetIntegerv(kDepthWriteMask, &prevDepthMask);
+      int32_t prevVaoValue = 0;
+      gl_.glGetIntegerv(kVertexArrayBinding, &prevVaoValue);
+      prevVao = (uint32_t)prevVaoValue;
+    }
+    if (gl_.glIsEnabled) {
+      hadBlend = gl_.glIsEnabled(kBlend) != 0;
+      hadDepth = gl_.glIsEnabled(kDepthTest) != 0;
+      hadCull = gl_.glIsEnabled(kCullFace) != 0;
+    }
+    // Draw in our own VAO when the context supports it, so enabling attribute
+    // arrays cannot corrupt the engine's bound VAO.
+    if (gl_.glGenVertexArrays && gl_.glBindVertexArray) {
+      if (!vao_) gl_.glGenVertexArrays(1, &vao_);
+      if (vao_) gl_.glBindVertexArray(vao_);
+    }
+
     gl_.glUseProgram(program_);
     gl_.glUniformMatrix4fv(mvpLoc_, 1, 0, mvp);
     const f32 cr = item.tint.x, cg = item.tint.y, cb = item.tint.z;
@@ -222,10 +282,9 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     }
 
     // The engine's own pass may not blend or depth-test the way a cosmetic
-    // wants, so the state this backend changes is set here and the blend/depth
-    // bits it enables are restored by the caller's next draw anyway (the
-    // overlay path re-enables its own). Depth writes are masked off so a cape
-    // never occludes the model it hangs from in the depth buffer.
+    // wants, so the state this backend changes is set here and restored below.
+    // Depth writes are masked off so a cape never occludes the model it hangs
+    // from in the depth buffer.
     gl_.glEnable(kDepthTest);
     gl_.glEnable(kBlend);
     gl_.glBlendFunc(kSrcAlpha, kOneMinusSrcAlpha);
@@ -245,9 +304,24 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     gl_.glBindBuffer(kElementArray, gm->ibo);
     gl_.glDrawElements(kTriangles, gm->indexCount, kUnsignedShort, nullptr);
 
-    gl_.glDepthMask(1);
-    gl_.glBindBuffer(kArrayBuffer, 0);
-    gl_.glBindBuffer(kElementArray, 0);
+    // Restore every piece of state this draw changed. A symbol we could not
+    // resolve leaves that value unknown; in that case do not guess it, and at
+    // minimum never force an enable bit off that the engine may have had on.
+    if (gl_.glGetIntegerv) {
+      gl_.glDepthMask((uint8_t)(prevDepthMask ? 1 : 0));
+      gl_.glBlendFunc((uint32_t)prevBlendSrc, (uint32_t)prevBlendDst);
+      if (gl_.glActiveTexture) gl_.glActiveTexture((uint32_t)prevActiveTex);
+      if (gl_.glBindTexture) gl_.glBindTexture(kTexture2D, (uint32_t)prevTex);
+      gl_.glBindBuffer(kArrayBuffer, (uint32_t)prevArrayBuf);
+      gl_.glBindBuffer(kElementArray, (uint32_t)prevElemBuf);
+      gl_.glUseProgram((uint32_t)prevProg);
+    }
+    if (gl_.glIsEnabled) {
+      if (!hadBlend) gl_.glDisable(kBlend);
+      if (!hadDepth) gl_.glDisable(kDepthTest);
+      if (hadCull) gl_.glEnable(kCullFace);
+    }
+    if (vao_ && gl_.glBindVertexArray) gl_.glBindVertexArray(prevVao);
   }
 
   void Reset() override {
@@ -261,6 +335,10 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
       if (kv.second) gl_.glDeleteTextures(1, &kv.second);
     }
     textures_.clear();
+    if (vao_ && gl_.glDeleteVertexArrays) {
+      gl_.glDeleteVertexArrays(1, &vao_);
+      vao_ = 0;
+    }
   }
 
   /// Adopts the frame camera the seam opened with. Called from the seam's
@@ -355,16 +433,28 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
   bool EnsureProgram() {
     if (program_) return true;
     const uint32_t vs = Compile(kVertexShader, kVertSrc);
+    if (!vs) return false;
     const uint32_t fs = Compile(kFragmentShader, kFragSrc);
-    if (!vs || !fs) return false;
+    if (!fs) {
+      gl_.glDeleteShader(vs);
+      return false;
+    }
     program_ = gl_.glCreateProgram ? gl_.glCreateProgram() : 0;
-    if (!program_) return false;
+    if (!program_) {
+      gl_.glDeleteShader(vs);
+      gl_.glDeleteShader(fs);
+      return false;
+    }
     gl_.glAttachShader(program_, vs);
     gl_.glAttachShader(program_, fs);
     gl_.glBindAttribLocation(program_, 0, "aPos");
     gl_.glBindAttribLocation(program_, 1, "aNormal");
     gl_.glBindAttribLocation(program_, 2, "aUv");
     gl_.glLinkProgram(program_);
+    // The shader objects are reference-counted by the linked program; the
+    // backend holds no references of its own, so delete them immediately.
+    gl_.glDeleteShader(vs);
+    gl_.glDeleteShader(fs);
     int32_t ok = 0;
     gl_.glGetProgramiv(program_, kLinkStatus, &ok);
     if (!ok) {
@@ -406,6 +496,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
   GlProcs gl_{};
   bool ready_ = false;
   uint32_t program_ = 0;
+  uint32_t vao_ = 0;
   int32_t mvpLoc_ = -1, tintLoc_ = -1, texLoc_ = -1, hasTexLoc_ = -1;
   CameraState cam_;
   std::map<GeometryId, GpuMesh> meshes_;

@@ -2,7 +2,7 @@
 
 # BerryAPI script API
 
-Script API version: `1.0.0`.
+Script API version: `1.1.0`.
 
 Generated from `api/berry.idl`. Each function lists the capability a
 script must be granted before it can call it. A function marked
@@ -369,6 +369,8 @@ Capability: `cosmetic`.
 | `cosmetic.apply_preset(name: string) -> bool` | `cosmetic` | - |
 | `cosmetic.presets() -> string` | `cosmetic` | - |
 | `cosmetic.set_local_only(enabled: bool) -> nil` | `cosmetic` | - |
+| `cosmetic.set_cape_physics(flap_strength: number, wind_speed: number, max_angle: number) -> bool` | `cosmetic` | Tunables for the procedural flap every cape gets, in the shape of Bedrock's `animation.player.cape`: `flap_strength` 0..3 scales the flutter, `wind_speed` 0..8 scales its rate, `max_angle` 1..179 bounds the pitch. The defaults are 1, 1, 110. A non-finite or out-of-range value is refused (returns false) and changes nothing. |
+| `cosmetic.cape_physics() -> Table` | `cosmetic` | The active cape tunables as {flap_strength, wind_speed, max_angle}. |
 | `cosmetic.reload_packs() -> number` | `cosmetic` | Reload local model packs from the pack directory, registering every valid *.pack.json. Returns the number of packs loaded; each pack is applied atomically (all its assets or none). |
 | `cosmetic.peers() -> number` | `cosmetic` | How many peers the client's LAN discovery has found this session, most recently seen first. 0 when discovery is off (the client was not configured to sync). Discovery only names peers — a loadout from one is still verified by the sync channel before anything is applied. |
 | `cosmetic.peer(index: number) -> Table` | `cosmetic` | The discovered peer at `index`, most recently seen first, as {instance, address, port, last_ms}, or an empty table when out of range. |

@@ -18,7 +18,7 @@ namespace api {
 // newer surface than this header describes. Distinct from
 // BERRY_ABI_VERSION (the injector config layout) and BERRY_VERSION_*
 // (the library release).
-inline const char* ScriptApiVersion() { return "1.0.0"; }
+inline const char* ScriptApiVersion() { return "1.1.0"; }
 
 // Capability a generated binding requires. Parsed from the IDL so the
 // runtime gate and the documentation share one source of truth.
@@ -267,6 +267,8 @@ inline const BindingSpec* BindingSpecs() {
       {"cosmetic.apply_preset", CapKind::Cosmetic, 1, "Cosmetic", nullptr, nullptr, nullptr},
       {"cosmetic.presets", CapKind::Cosmetic, 0, "Cosmetic", nullptr, nullptr, nullptr},
       {"cosmetic.set_local_only", CapKind::Cosmetic, 1, "Cosmetic", nullptr, nullptr, nullptr},
+      {"cosmetic.set_cape_physics", CapKind::Cosmetic, 3, "Cosmetic", nullptr, nullptr, nullptr},
+      {"cosmetic.cape_physics", CapKind::Cosmetic, 0, "Cosmetic", nullptr, nullptr, nullptr},
       {"cosmetic.reload_packs", CapKind::Cosmetic, 0, "Cosmetic", nullptr, nullptr, nullptr},
       {"cosmetic.peers", CapKind::Cosmetic, 0, "Cosmetic", nullptr, nullptr, nullptr},
       {"cosmetic.peer", CapKind::Cosmetic, 1, "Cosmetic", nullptr, nullptr, nullptr},
@@ -536,7 +538,7 @@ inline const BindingSpec* BindingSpecs() {
   return kSpecs;
 }
 
-inline size_t BindingSpecCount() { return 493; }
+inline size_t BindingSpecCount() { return 495; }
 
 /// Returns the spec for `name`, or nullptr when it is not part of
 /// the generated API surface.
@@ -582,6 +584,24 @@ inline bool ValidateBindingArgs(const std::string& name,
       if (!args[0].IsNumber()) return false;
       const f64 v = args[0].AsNumber();
       if (!(v >= 0.0 && v <= 1.0)) return false;
+    }
+    return true;
+  }
+  if (name == "cosmetic.set_cape_physics") {
+    if (args.size() > 0) {
+      if (!args[0].IsNumber()) return false;
+      const f64 v = args[0].AsNumber();
+      if (!(v >= 0.0 && v <= 3.0)) return false;
+    }
+    if (args.size() > 1) {
+      if (!args[1].IsNumber()) return false;
+      const f64 v = args[1].AsNumber();
+      if (!(v >= 0.0 && v <= 8.0)) return false;
+    }
+    if (args.size() > 2) {
+      if (!args[2].IsNumber()) return false;
+      const f64 v = args[2].AsNumber();
+      if (!(v >= 1.0 && v <= 179.0)) return false;
     }
     return true;
   }
@@ -861,6 +881,8 @@ inline const char* const kCosmeticNames[] = {
     "cosmetic.apply_preset",
     "cosmetic.presets",
     "cosmetic.set_local_only",
+    "cosmetic.set_cape_physics",
+    "cosmetic.cape_physics",
     "cosmetic.reload_packs",
     "cosmetic.peers",
     "cosmetic.peer",
@@ -1180,7 +1202,7 @@ inline const ModuleBindings* ModuleBindingTable() {
       {"Ui", kUiNames, 29},
       {"Perf", kPerfNames, 12},
       {"Input", kInputNames, 3},
-      {"Cosmetic", kCosmeticNames, 12},
+      {"Cosmetic", kCosmeticNames, 14},
       {"Animator", kAnimatorNames, 22},
       {"Events", kEventsNames, 6},
       {"Intent", kIntentNames, 6},

@@ -134,18 +134,24 @@ CosmeticRegistry& CosmeticRegistry::Instance() {
 }
 
 bool CosmeticRegistry::Register(const CosmeticAsset& asset, CosmeticError* out) {
-  if (asset.id.empty()) {
+  // Normalise first: every Back-slot cape with no authored clip gets the
+  // built-in flap, so "a cape" behaves like a cape without the pack author
+  // having to know the clip name.
+  CosmeticAsset normalized = asset;
+  ApplyCapeDefaults(normalized);
+  const CosmeticAsset& a = normalized;
+  if (a.id.empty()) {
     if (out) *out = CosmeticError::EmptyId;
     return false;
   }
-  if (asset.slot == CosmeticSlot::None) {
+  if (a.slot == CosmeticSlot::None) {
     if (out) *out = CosmeticError::UnknownSlot;
     return false;
   }
-  if (!ValidCosmeticTransform(asset, out)) return false;
+  if (!ValidCosmeticTransform(a, out)) return false;
 
   std::lock_guard<std::mutex> lk(mutex_);
-  if (index_.find(asset.id) != index_.end()) {
+  if (index_.find(a.id) != index_.end()) {
     if (out) *out = CosmeticError::DuplicateId;
     return false;
   }
@@ -153,20 +159,29 @@ bool CosmeticRegistry::Register(const CosmeticAsset& asset, CosmeticError* out) 
     if (out) *out = CosmeticError::TooManyAssets;
     return false;
   }
-  index_[asset.id] = assets_.size();
-  assets_.push_back(asset);
+  index_[a.id] = assets_.size();
+  assets_.push_back(a);
   if (out) *out = CosmeticError::Ok;
   return true;
 }
 
 bool CosmeticRegistry::RegisterAll(const std::vector<CosmeticAsset>& assets,
                                    CosmeticError* out) {
+  // Apply cape defaults to every asset before validation, so the stored asset
+  // is exactly the one whose (now non-empty) clip and trail were checked.
+  std::vector<CosmeticAsset> normalized;
+  normalized.reserve(assets.size());
+  for (const auto& asset : assets) {
+    CosmeticAsset a = asset;
+    ApplyCapeDefaults(a);
+    normalized.push_back(a);
+  }
   // Validate the whole batch first, so a failure registers nothing. The batch
   // is also checked against itself, so a pack cannot smuggle a duplicate past
   // the per-asset rule by listing the id twice in one document.
   std::vector<std::string> seen;
-  seen.reserve(assets.size());
-  for (const auto& a : assets) {
+  seen.reserve(normalized.size());
+  for (const auto& a : normalized) {
     if (a.id.empty()) {
       if (out) *out = CosmeticError::EmptyId;
       return false;
@@ -186,17 +201,17 @@ bool CosmeticRegistry::RegisterAll(const std::vector<CosmeticAsset>& assets,
   }
 
   std::lock_guard<std::mutex> lk(mutex_);
-  for (const auto& a : assets) {
+  for (const auto& a : normalized) {
     if (index_.find(a.id) != index_.end()) {
       if (out) *out = CosmeticError::DuplicateId;
       return false;
     }
   }
-  if (assets_.size() + assets.size() > kMaxAssets) {
+  if (assets_.size() + normalized.size() > kMaxAssets) {
     if (out) *out = CosmeticError::TooManyAssets;
     return false;
   }
-  for (const auto& a : assets) {
+  for (const auto& a : normalized) {
     index_[a.id] = assets_.size();
     assets_.push_back(a);
   }
@@ -479,6 +494,64 @@ CosmeticTrailPose CosmeticTrailingPose(f32 trail, const Vec3& velocity,
   return pose;
 }
 
+bool CosmeticAssetIsCape(const CosmeticAsset& asset) {
+  if (asset.slot == CosmeticSlot::Back) return true;
+  for (const auto& tag : asset.tags) {
+    if (tag == "cape") return true;
+  }
+  return false;
+}
+
+void ApplyCapeDefaults(CosmeticAsset& asset) {
+  if (!CosmeticAssetIsCape(asset)) return;
+  if (asset.animation.empty()) {
+    asset.animation = "builtin.cape.flap";
+    // A cape authored with no trail was rigid only because it had no clip.
+    // Give it a slack default so the flap has something to layer on. A cape
+    // that explicitly authored a clip keeps its own trail.
+    if (!(asset.trail > 0.0f)) asset.trail = 0.85f;
+  }
+}
+
+CosmeticAnimPose CosmeticCapePhysicsPose(f32 flapStrength, f32 windSpeed,
+                                         f32 maxAngle, const Vec3& velocity,
+                                         f32 timeSeconds) {
+  CosmeticAnimPose pose;
+  if (!std::isfinite(flapStrength) || !std::isfinite(windSpeed) ||
+      !std::isfinite(maxAngle) || !std::isfinite(timeSeconds) ||
+      !std::isfinite(velocity.x) || !std::isfinite(velocity.y) ||
+      !std::isfinite(velocity.z)) {
+    return pose;
+  }
+  maxAngle = Mathf::Clamp(maxAngle, 1.0f, 179.0f);
+  flapStrength = Mathf::Clamp(flapStrength, 0.0f, 3.0f);
+  windSpeed = Mathf::Clamp(windSpeed, 0.0f, 8.0f);
+
+  const f32 speed = std::sqrt(velocity.x * velocity.x + velocity.y * velocity.y +
+                              velocity.z * velocity.z);
+  // A still player has no flap: the cape rests at its static attach transform.
+  // (The trailing pose still applies if the asset authored a trail.)
+  if (!(speed > 0.0f)) return pose;
+  const f32 k = Mathf::Clamp(speed / CosmeticTrailFullSpeed(), 0.0f, 1.0f);
+
+  // Bedrock's `animation.player.cape` shape: a speed-driven lean, a vertical
+  // velocity term (falling flares the cape up), and a multi-frequency sine
+  // flap whose amplitude and rate both grow with speed. `q.cape_flap_amount`
+  // has no client read here, so the script tunable stands in for it.
+  const f32 lean = maxAngle * k;
+  const f32 vertical = Mathf::Clamp(-velocity.y * 6.0f * k, -25.0f, 25.0f);
+  const f32 freq = (4.0f + k * 10.0f) * windSpeed;
+  const f32 amp = (2.5f + k * 8.0f) * flapStrength * k;
+  const f32 pitch = Mathf::Clamp(lean + vertical + std::sin(timeSeconds * freq) * amp,
+                                 0.0f, maxAngle);
+
+  pose.rotation = Vec3(pitch, 0.0f,
+                       std::sin(timeSeconds * freq * 0.5f) * 2.0f * flapStrength * k);
+  pose.scale = 1.0f;
+  pose.valid = true;
+  return pose;
+}
+
 //----------------------------------------------------------------------------
 // Attach composition
 //----------------------------------------------------------------------------
@@ -699,6 +772,27 @@ std::vector<CosmeticDrawItem> CosmeticService::ResolveLocked(
       const f32 t = animTime * asset.animationSpeed;
       anim->Sample(asset.animation, asset.ResolvedBone(), t, &pose);
     }
+    // Every cape also gets the procedural flap, layered on top of any authored
+    // clip. It samples the same clock as the clip, so the two stay in phase; at
+    // rest it yields an invalid pose and changes nothing.
+    if (CosmeticAssetIsCape(asset)) {
+      const CosmeticAnimPose flap = CosmeticCapePhysicsPose(
+          capeFlap_.load(), capeWind_.load(), capeMaxAngle_.load(), bone.velocity,
+          animTime);
+      if (flap.valid) {
+        if (pose.valid) {
+          pose.offset = pose.offset + flap.offset;
+          // Let the authored clip keep a fifth of its pitch so a hand-authored
+          // secondary motion is not erased, while the physics dominates.
+          pose.rotation = Vec3(pose.rotation.x * 0.2f + flap.rotation.x,
+                               pose.rotation.y + flap.rotation.y,
+                               pose.rotation.z + flap.rotation.z);
+          pose.scale *= flap.scale;
+        } else {
+          pose = flap;
+        }
+      }
+    }
     CosmeticDrawItem item = ComposeAttach(asset, bone, pose, entity);
     item.animationTime = pose.valid ? animTime * asset.animationSpeed : 0.0f;
     items.push_back(std::move(item));
@@ -731,6 +825,29 @@ bool CosmeticService::AnimationAppliesTo(const CosmeticLoadout& loadout) const {
     if (!asset.animation.empty()) return true;
   }
   return false;
+}
+
+bool CosmeticService::CapePhysicsAppliesTo(const CosmeticLoadout& loadout) const {
+  for (const auto& asset : loadout.Resolved()) {
+    if (CosmeticAssetIsCape(asset)) return true;
+  }
+  return false;
+}
+
+bool CosmeticService::SetCapePhysics(f32 flapStrength, f32 windSpeed,
+                                     f32 maxAngle) {
+  if (!std::isfinite(flapStrength) || !std::isfinite(windSpeed) ||
+      !std::isfinite(maxAngle)) {
+    return false;
+  }
+  if (flapStrength < 0.0f || flapStrength > 3.0f) return false;
+  if (windSpeed < 0.0f || windSpeed > 8.0f) return false;
+  if (maxAngle < 1.0f || maxAngle > 179.0f) return false;
+  capeFlap_.store(flapStrength);
+  capeWind_.store(windSpeed);
+  capeMaxAngle_.store(maxAngle);
+  ClearResolveCache();
+  return true;
 }
 
 void CosmeticService::EvictLruLocked() const {
@@ -780,6 +897,11 @@ std::vector<CosmeticDrawItem> CosmeticService::ResolveWithCache(
   // moved, and reusing it would freeze the animation. Only an all-rigid loadout
   // is cacheable.
   const bool animated = AnimationAppliesTo(loadout);
+  // A cape's procedural flap samples the animation clock, so a loadout that
+  // contains one is only reusable while the clock is unchanged. A loadout with
+  // no cape keys on 0 and behaves exactly as before.
+  const bool capePhysics = CapePhysicsAppliesTo(loadout);
+  const f32 capeTime = capePhysics ? animClock_.load() : 0.0f;
   u64 revision = 0;
   const bool haveRevision = !animated && skel->PoseRevision(entity, &revision);
   if (haveRevision) {
@@ -787,7 +909,8 @@ std::vector<CosmeticDrawItem> CosmeticService::ResolveWithCache(
     auto it = resolveCache_.find(key);
     if (it != resolveCache_.end() && it->second.poseRevision == revision &&
         it->second.loadoutKey == loadoutKey &&
-        it->second.localVelocity == velocity) {
+        it->second.localVelocity == velocity &&
+        it->second.animTime == capeTime) {
       // Promote to most-recently-used. Splice the existing node to the front:
       // O(1), no allocation, and the iterator stored in the entry stays valid.
       lru_.splice(lru_.begin(), lru_, it->second.lruIt);
@@ -814,6 +937,7 @@ std::vector<CosmeticDrawItem> CosmeticService::ResolveWithCache(
     ResolveCacheEntry entry;
     entry.poseRevision = revision;
     entry.localVelocity = velocity;
+    entry.animTime = capeTime;
     entry.loadoutKey = loadoutKey;
     entry.items = items;
     lru_.push_front(key);

@@ -65,6 +65,9 @@ See [docs/BUILD.md](docs/BUILD.md) for NDK details, Dobby CMake, and hook flags.
 - [Design](docs/DESIGN.md) — architecture, strict module system, seams
 - [Modules](docs/MODULES.md) — per-module API walkthrough
 - [Scripting](docs/SCRIPTING.md) — manifests, runtime budgets, hot reload, async, IDL codegen, client modules
+- [Default animated capes](docs/CAPE.md) — the built-in flap, its Molang mapping, script tunables
+- [BerryAPI vs Flarial scripting](docs/FLARIAL.md) — capability matrix and the next scripting gaps
+- [Audit verification](docs/AUDIT.md) — which audit findings were fixed, corrected or rejected
 - [Script API reference](docs/API.md) — generated from `api/berry.idl`
 - [Versioning & deprecation](docs/DEPRECATION.md) — the script API version, manifest requirements, retiring a binding
 - [Hooking](docs/HOOKING.md) — shim vs Dobby backends, VTable patches

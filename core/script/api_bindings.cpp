@@ -2653,6 +2653,29 @@ size_t ScriptApi::InstallBindings(ScriptBindings* out) {
     return ScriptValue::Nil();
   });
 
+  install("cosmetic.set_cape_physics", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.cosmetics) { ctx.RaiseError("cosmetic.set_cape_physics: cosmetics unavailable"); return ScriptValue::Bool(false); }
+    const f64 flap = args[0].AsNumber();
+    const f64 wind = args[1].AsNumber();
+    const f64 maxAngle = args[2].AsNumber();
+    if (!services_.cosmetics->SetCapePhysics((f32)flap, (f32)wind, (f32)maxAngle)) {
+      ctx.RaiseError("cosmetic.set_cape_physics: value out of range");
+      return ScriptValue::Bool(false);
+    }
+    return ScriptValue::Bool(true);
+  });
+  install("cosmetic.cape_physics", [this](ScriptContext& ctx, const std::vector<ScriptValue>&) {
+    ScriptTable t;
+    if (!services_.cosmetics) {
+      ctx.RaiseError("cosmetic.cape_physics: cosmetics unavailable");
+      return ScriptValue::Tbl(std::move(t));
+    }
+    t["flap_strength"] = ScriptValue::Num((f64)services_.cosmetics->capeFlapStrength());
+    t["wind_speed"] = ScriptValue::Num((f64)services_.cosmetics->capeWindSpeed());
+    t["max_angle"] = ScriptValue::Num((f64)services_.cosmetics->capeMaxAngle());
+    return ScriptValue::Tbl(std::move(t));
+  });
+
   install("cosmetic.reload_packs", [this](ScriptContext& ctx, const std::vector<ScriptValue>&) {
     if (!services_.packs) { ctx.RaiseError("cosmetic.reload_packs: pack loader unavailable"); return ScriptValue::Num(0); }
     // A failed pack does not stop the others, and every pack is applied
