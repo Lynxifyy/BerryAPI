@@ -359,6 +359,16 @@ void ClientFakeReceive(void* /*self*/, const void* packet) {
   (void)packet;
 }
 
+// A distinct fake send function, so the outbound hook has its own target (the
+// receive target is already hooked).
+std::atomic<int> g_clientSendOrigCalls{0};
+
+__attribute__((noinline))
+void ClientFakeSend(void* /*self*/, const void* packet) {
+  ++g_clientSendOrigCalls;
+  (void)packet;
+}
+
 // The decode ABI the client's config carries: id in the first 4 bytes, the rest
 // is the payload. Matches `FakePacket`.
 bool ClientDecode(const void* p, u32* id, std::string* payload) {
@@ -469,6 +479,56 @@ static void TestClientInstallsReceiveHookFromConfig() {
   eng.Detach();
 }
 
+static void TestClientInstallsSendHookFromConfig() {
+  HookManager::Instance().BackendEmulateShim();
+  g_clientSendOrigCalls = 0;
+
+  Engine& eng = Engine::Instance();
+  BerryConfigC bcfg{};
+  bcfg.size = sizeof(bcfg);
+  bcfg.abi_version = BERRY_ABI_VERSION;
+  bcfg.auto_attach_modules = 1;
+  bcfg.enable_render = 1;
+  bcfg.enable_client = 1;
+  CHECK(eng.Bootstrap(bcfg));
+  CHECK(eng.Attach());
+  BerryClient* client = eng.Client();
+  CHECK(client != nullptr);
+  client->Detach();
+
+  // Asking for outbound capture without a send target must not install the
+  // send hook on the receive target (which is already hooked).
+  ClientConfig noTarget;
+  noTarget.packetReceiveTarget = (void*)&ClientFakeReceive;
+  noTarget.packetCaptureAbi.decode = ClientDecode;
+  noTarget.captureOutboundPackets = true;
+  CHECK(client->Attach(eng, noTarget));
+  CHECK(client->packetReceiveHook() != nullptr);
+  CHECK(client->packetSendHook() == nullptr);
+  client->Detach();
+
+  // With a real send target the outbound hook installs on it, not on the
+  // receive target, and the original send function still runs.
+  ClientConfig ccfg;
+  ccfg.packetReceiveTarget = (void*)&ClientFakeReceive;
+  ccfg.packetSendTarget = (void*)&ClientFakeSend;
+  ccfg.packetCaptureAbi.decode = ClientDecode;
+  ccfg.packetCaptureAbi.tick = []() { return (u64)88; };
+  ccfg.captureOutboundPackets = true;
+  CHECK(client->Attach(eng, ccfg));
+  CHECK(client->packetReceiveHook() != nullptr);
+  CHECK(client->packetSendHook() != nullptr);
+  CHECK(client->packetSendHook()->installed());
+
+  FakePacket pkt{20, "outbound-bytes"};
+  CallReceive(&ClientFakeSend, &pkt);
+  CHECK(g_clientSendOrigCalls == 1);
+  CHECK(client->packetSendHook()->captured() == 1);
+
+  client->Detach();
+  eng.Detach();
+}
+
 int main() {
   TestTableClassifies();
   TestTableCustomRows();
@@ -480,6 +540,7 @@ int main() {
   TestProductionObservers();
   TestClientInstallsPacketHook();
   TestClientInstallsReceiveHookFromConfig();
+  TestClientInstallsSendHookFromConfig();
 
   if (g_fail) {
     printf("test_packet_capture: %d FAILURE(S)\n", g_fail);

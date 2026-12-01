@@ -79,6 +79,7 @@ set_target_properties(BerryAPI PROPERTIES
     VERSION ${PROJECT_VERSION})
 
 # One test binary per tests/test_*.cpp, mirroring the Makefile.
+enable_testing()
 foreach(_test_src ${TEST_SRC})
   get_filename_component(_name ${_test_src} NAME_WE)
   add_executable(${_name} ${_test_src})

@@ -65,12 +65,24 @@ struct ScopedEnv {
 /// The application Context, or null. Goes through ActivityThread, which every
 /// Android app process has, rather than requiring a caller to pass one in.
 jobject CurrentApplication(JNIEnv* env) {
-  jclass at = env->FindClass("android.app.ActivityThread");
-  if (at == nullptr) return nullptr;
+  // JNI names use '/', not '.', or FindClass fails with ClassNotFoundException
+  // and leaves a pending exception behind.
+  jclass at = env->FindClass("android/app/ActivityThread");
+  if (at == nullptr) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return nullptr;
+  }
   jmethodID cur = env->GetStaticMethodID(
       at, "currentApplication", "()Landroid/app/Application;");
-  if (cur == nullptr) return nullptr;
+  if (cur == nullptr) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return nullptr;
+  }
   jobject app = env->CallStaticObjectMethod(at, cur);
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return nullptr;
+  }
   return app;  // may be null if no application is up yet
 }
 

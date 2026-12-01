@@ -244,6 +244,7 @@ class LuauVm final : public IScriptVm {
     lua_setthreaddata(loader, &vmctx_);
     vmctx_.vm = this;
     vmctx_.startMs = SteadyMs();
+    vmctx_.nativeMs = 0;
     vmctx_.aborting = false;
     instructions_ = 0;
     interrupt_ = false;
@@ -356,6 +357,7 @@ class LuauVm final : public IScriptVm {
     lua_setthreaddata(call_, &vmctx_);
     vmctx_.vm = this;
     vmctx_.startMs = SteadyMs();
+    vmctx_.nativeMs = 0;
     vmctx_.aborting = false;
     instructions_ = 0;
     interrupt_ = false;
@@ -397,6 +399,7 @@ class LuauVm final : public IScriptVm {
     lua_settop(call_, 0);
     PushScriptValue(call_, value, 0);
     vmctx_.startMs = SteadyMs();
+    vmctx_.nativeMs = 0;
     vmctx_.aborting = false;
     instructions_ = 0;
     inCall_ = true;

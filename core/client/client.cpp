@@ -552,10 +552,12 @@ void BerryClient::BuildPacketCapture(const ClientConfig& cfg) {
   // The send path is opt-in: a recording needs what the client received, and
   // the player's own input is already captured as `PlayerInput`. Installing it
   // only on request keeps the hook count (and the risk) to what a recording
-  // needs.
-  if (cfg.captureOutboundPackets) {
+  // needs. It targets the send function, never the receive one: the receive
+  // target is already hooked above, so installing there always fails with
+  // AlreadyHooked.
+  if (cfg.captureOutboundPackets && cfg.packetSendTarget) {
     packetSendHook_ = std::make_unique<PacketReceiveHook>();
-    if (!packetSendHook_->Install(cfg.packetReceiveTarget,
+    if (!packetSendHook_->Install(cfg.packetSendTarget,
                                   cfg.packetCaptureAbi, backend,
                                   packetCaptureHub_.get(),
                                   PacketDir::Outbound)) {
@@ -564,6 +566,9 @@ void BerryClient::BuildPacketCapture(const ClientConfig& cfg) {
     } else {
       Log::Info("BerryClient: packet send hook installed");
     }
+  } else if (cfg.captureOutboundPackets) {
+    Log::Warn("BerryClient: outbound capture requested but no send target; "
+              "the send path stays unhooked");
   }
 }
 

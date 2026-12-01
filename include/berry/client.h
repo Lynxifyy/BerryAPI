@@ -244,8 +244,14 @@ struct BERRY_API ClientConfig {
   /// Install the outbound (send) hook as well as the receive one. Off by
   /// default: a recording needs what the client received, and the send path is
   /// the player's own input (already captured as `PlayerInput`). Turn it on to
-  /// record both directions.
+  /// record both directions. It has no effect unless `packetSendTarget` is
+  /// also set: the send hook must not be installed on `packetReceiveTarget`,
+  /// which is a different function and is already hooked.
   bool captureOutboundPackets = false;
+  /// The game's packet-send function, resolved by the embedder. Only used when
+  /// `captureOutboundPackets` is set. Null (the default) leaves the outbound
+  /// path unhooked.
+  void* packetSendTarget = nullptr;
 };
 
 //----------------------------------------------------------------------------
