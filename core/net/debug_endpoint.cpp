@@ -153,7 +153,13 @@ void DebugEndpoint::Run() {
     if (n > 0) {
       std::string body = HandleRequest(std::string(buf, (size_t)n), token_,
                                        &MetricsRegistry::Instance());
-      std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+      // An unauthenticated request must not read as success: return 401 so a
+      // probe cannot mistake a rejected token for a served response.
+      const bool unauthorized =
+          body.find("\"error\":\"unauthorized\"") != std::string::npos;
+      std::string resp = std::string(unauthorized ? "HTTP/1.1 401 Unauthorized"
+                                                  : "HTTP/1.1 200 OK") +
+                         "\r\nContent-Type: application/json\r\n"
                          "Content-Length: " + std::to_string(body.size()) +
                          "\r\nConnection: close\r\n\r\n" + body;
       ssize_t wr = ::send(c, resp.data(), resp.size(), MSG_NOSIGNAL);

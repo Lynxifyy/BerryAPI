@@ -1378,6 +1378,7 @@ void WebSocket::Close(int code, const char* reason) {
 bool WebSocket::IsOpen() const { return open_; }
 
 bool WebSocket::SendText(const char* text) {
+  if (!text) return false;
   return SendFrame(WsOpcode::Text, text, strlen(text));
 }
 bool WebSocket::SendBinary(const void* data, size_t len) {

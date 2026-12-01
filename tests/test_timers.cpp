@@ -92,6 +92,22 @@ int main() {
     (void)id;
   }
 
+  // --- a repeating callback that cancels an earlier timer must not skip the
+  //     timer that follows it (index drift) ---
+  {
+    TimerScheduler s;
+    int aFires = 0, bFires = 0, cFires = 0;
+    const u64 a = s.Every(1, "a", [&](u64) { ++aFires; }, 0);
+    CHECK(a != 0);
+    s.Every(1, "b", [&](u64) { ++bFires; s.Cancel(a); }, 0);
+    s.After(1, "c", [&](u64) { ++cFires; }, 0);
+    s.Advance(1);
+    CHECK(aFires == 1);
+    CHECK(bFires == 1);
+    CHECK(cFires == 1);        // was skipped before the fix
+    CHECK(s.Count() == 1);     // only the repeating b remains
+  }
+
   // --- refusals ---
   {
     TimerScheduler s;

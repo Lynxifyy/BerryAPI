@@ -74,6 +74,13 @@ add_library(BerryAPI SHARED ${CORE_SRC} ${ED25519_SRC} ${LZ4_SRC}
             ${MBEDTLS_SRC} ${LUAU_SRC})
 target_include_directories(BerryAPI PUBLIC ${BERRY_INCLUDES})
 target_compile_options(BerryAPI PRIVATE -fPIC -fvisibility=hidden -DBERRY_BUILD_SHARED)
+# Match the Makefile: the injectable library needs the thread/dl symbols and the
+# export map, otherwise vendored mbedtls/LZ4/ed25519 symbols stay visible.
+target_link_libraries(BerryAPI PRIVATE Threads::Threads dl)
+if(NOT APPLE)
+    target_link_options(BerryAPI PRIVATE
+        -Wl,--version-script=${CMAKE_SOURCE_DIR}/tools/berry.exports.map)
+endif()
 set_target_properties(BerryAPI PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VERSION ${PROJECT_VERSION})

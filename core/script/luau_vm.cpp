@@ -253,7 +253,7 @@ class LuauVm final : public IScriptVm {
     lua_singlestep(L_, limits_.countInstructions ? 1 : 0);
     const int rawLoad = lua_resume(loader, nullptr, 0);
     lua_singlestep(L_, 0);
-    if (!MapResume(rawLoad, &cerr)) {
+    if (!MapResume(loader, rawLoad, &cerr)) {
       if (err) *err = cerr;
       lua_pop(L_, 1);
       return false;
@@ -700,8 +700,9 @@ class LuauVm final : public IScriptVm {
     return status_;
   }
 
-  // Maps a raw lua_resume status during Load; returns true on success.
-  bool MapResume(int luaStatus, ScriptError* err) {
+  // Maps a raw lua_resume status during Load; returns true on success. The
+  // error message sits on the resumed coroutine's stack, not on L_.
+  bool MapResume(lua_State* L, int luaStatus, ScriptError* err) {
     if (luaStatus == 0) return true;
     if (g_abort.status != ScriptStatus::Ok) {
       if (err) *err = ScriptError::Make(g_abort.message, chunk_, 0);
@@ -709,7 +710,7 @@ class LuauVm final : public IScriptVm {
     } else if (memoryDenied_) {
       if (err) *err = ScriptError::Make("memory limit exceeded", chunk_, 0);
     } else {
-      if (err) *err = ScriptError::Make(ToString(L_, -1), chunk_, 0);
+      if (err) *err = ScriptError::Make(ToString(L, -1), chunk_, 0);
     }
     memoryDenied_ = false;
     return false;

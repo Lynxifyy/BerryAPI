@@ -85,17 +85,27 @@ size_t TimerScheduler::Advance(GameTick currentTick) {
     timers_[i].next = next;
 
     for (u64 k = 0; k < missed; ++k) {
-      // Re-check the timer still exists: a callback may have cancelled it.
+      // Re-check the timer still exists: a callback may have cancelled it, or
+      // cancelled an earlier timer and shifted this one to a lower index, so
+      // search from the front and move i to the found position.
       size_t idx = timers_.size();
-      for (size_t j = i; j < timers_.size(); ++j) {
+      for (size_t j = 0; j < timers_.size(); ++j) {
         if (timers_[j].id == id) { idx = j; break; }
       }
       if (idx == timers_.size()) break;   // cancelled; stop
+      i = idx;
       Callback cb = timers_[idx].cb;
       cb(id);
       ++fired;
     }
-    ++i;
+    // The callback may have cancelled this timer or shifted it below i; set the
+    // next index from the id rather than trusting the one held before firing.
+    size_t after = timers_.size();
+    for (size_t j = 0; j < timers_.size(); ++j) {
+      if (timers_[j].id == id) { after = j; break; }
+    }
+    if (after == timers_.size()) continue;   // cancelled by its own callback
+    i = after + 1;
   }
   return fired;
 }
