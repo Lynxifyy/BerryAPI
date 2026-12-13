@@ -347,6 +347,8 @@ module Hud {
   doc "Retained-mode HUD widget tree."
   fn create_label(text: string) -> Widget
   fn create_panel(x: number, y: number) -> Widget
+  doc "Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame."
+  fn set_size(widget: Widget, width: number, height: number) -> nil
   fn attach(widget: Widget) -> nil
   fn set_visible(widget: Widget, visible: bool) -> nil
   fn tween(widget: Widget, prop: string, to: number, ms: number) -> nil

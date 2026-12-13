@@ -325,6 +325,8 @@ export interface Hud {
   /** Retained-mode HUD widget tree. */
   create_label(text: string): WidgetId;
   create_panel(x: number, y: number): WidgetId;
+  /** Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame. */
+  set_size(widget: WidgetId, width: number, height: number): void;
   attach(widget: WidgetId): void;
   set_visible(widget: WidgetId, visible: boolean): void;
   tween(widget: WidgetId, prop: string, to: number, ms: number): void;

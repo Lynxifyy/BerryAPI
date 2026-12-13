@@ -1,4 +1,10 @@
 #include "berry/engine.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define BERRY_PROBE(...) __android_log_print(ANDROID_LOG_INFO, "BerryProbe", __VA_ARGS__)
+#else
+#define BERRY_PROBE(...) ((void)0)
+#endif
 #include "berry/client.h"
 #include "berry/event.h"
 #include "berry/services.h"
@@ -298,6 +304,7 @@ void Engine::OnGameTick(GameTick tick) {
 
 void Engine::OnFrame() {
   if (!attached_.load()) return;
+  static int fp = 0;
   ThreadModel::Instance().Enter(ThreadRole::Render);
   ThreadModel::Instance().AssertRender();
   frames_.fetch_add(1, std::memory_order_relaxed);
@@ -307,6 +314,7 @@ void Engine::OnFrame() {
   // goes through the Render module's frame hook (it needs the frame's camera and
   // the renderer), which is the same order every other overlay uses.
   if (replay_) {
+    if (fp < 3) Log::Info("OnFrame: before replay");
     replay_->PumpServer();
     const u64 now = NowMs();
     if (lastReplayFrameMs_ != 0 && now > lastReplayFrameMs_) {
@@ -316,6 +324,7 @@ void Engine::OnFrame() {
     }
     lastReplayFrameMs_ = now;
   }
+  if (fp < 3) Log::Info("OnFrame: after replay");
   // Render module's frame hook gets installed by Berry::Render on Attach.
   // Scripts never run on this thread; only render work + overlay.
   // Bracket the client frame around the hook: open the renderer frame and
@@ -332,9 +341,13 @@ void Engine::OnFrame() {
     if (frameMs > 1000.0f) frameMs = 1000.0f;
   }
   lastFrameMs_ = now;
+  if (fp < 3) Log::Info("OnFrame: before begin");
   if (client_) client_->BeginFrame(frameMs, client_->screenSize());
+  if (fp < 3) Log::Info("OnFrame: after begin");
   EventBus::Instance().Emit("berry:frame", nullptr, nullptr);
+  if (fp < 3) Log::Info("OnFrame: after emit");
   if (client_) client_->EndFrame();
+  if (fp < 3) { Log::Info("OnFrame: after end"); ++fp; }
   ThreadModel::Instance().Leave();
 }
 
@@ -405,10 +418,27 @@ BERRY_API void BERRY_OnGameTick(std::int64_t tick) {
   }
 }
 
+bool Berry::Engine::PresentPending() {
+  if (!client_) return false;
+  return client_->PresentPending();
+}
+
+BERRY_API void BERRY_PresentPending() {
+  try {
+    Berry::Engine::Instance().PresentPending();
+  } catch (...) {
+    // A render fault must not unwind through the game's present.
+  }
+}
+
 BERRY_API void BERRY_OnFrame() {
   try {
     Berry::Engine::Instance().OnFrame();
+  } catch (const std::exception& ex) {
+    BERRY_PROBE("OnFrame threw: %s", ex.what());
+    // A render fault must not unwind through the game's frame.
   } catch (...) {
+    BERRY_PROBE("OnFrame threw: unknown");
     // A render fault must not unwind through the game's frame.
   }
 }

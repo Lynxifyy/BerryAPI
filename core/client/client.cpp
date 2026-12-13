@@ -14,6 +14,12 @@
 // services reach the world through the same `WorldHandle` seam every other
 // consumer uses, so nothing here reads game memory.
 #include "berry/client.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define BERRY_PROBE(...) __android_log_print(ANDROID_LOG_INFO, "BerryProbe", __VA_ARGS__)
+#else
+#define BERRY_PROBE(...) ((void)0)
+#endif
 
 #include "berry/engine.h"
 #include "berry/logger.h"
@@ -279,6 +285,8 @@ void BerryClient::BuildServices() {
   s.sync = syncChannel_.get();
   s.reads = reads_.get();
   services_ = s;
+  BERRY_PROBE("attach renderer=%p hud=%p modules=%zu",
+              (void*)renderer_, (void*)hud_.get(), engine_->Modules().Count());
   api_ = std::make_unique<ScriptApi>(services_);
 }
 
@@ -885,6 +893,11 @@ Vec2 BerryClient::screenSize() const {
   return Vec2(0, 0);
 }
 
+bool BerryClient::PresentPending() {
+  if (!renderSeam_) return false;
+  return renderSeam_->FlushPending();
+}
+
 void BerryClient::BeginFrame(f32 frameMs, const Vec2& screen) {
   if (!attached_) return;
   // Apply any loadout that arrived since the last frame BEFORE the overlays
@@ -896,11 +909,23 @@ void BerryClient::BeginFrame(f32 frameMs, const Vec2& screen) {
   // timing: that drives the governor, the pipeline and the HUD clock, and is
   // what the synchronous script reads answer from.
   if (renderer_) renderer_->BeginFrame(screen);
+  if (hud_) hud_->Update(frameMs);
   api_->PublishFrame(frameMs, screen);
 }
 
 void BerryClient::EndFrame() {
   if (!attached_) return;
+  static int probe = 0;
+  if (probe < 3) {
+    const Vec2 s = screenSize();
+    Log::Info("BerryClient::EndFrame hud=%d renderer=%d screen=%.0fx%.0f",
+              hud_ ? 1 : 0, renderer_ ? 1 : 0, (double)s.x, (double)s.y);
+    BERRY_PROBE("EndFrame hud=%d renderer=%d screen=%.0fx%.0f",
+                hud_ ? 1 : 0, renderer_ ? 1 : 0, (double)s.x, (double)s.y);
+    ++probe;
+  }
+  // Draw the retained-mode HUD into the open frame before presenting it.
+  if (renderer_ && hud_) hud_->Present(*renderer_, screenSize());
   // Present the batch the frame queued. A no-op when no frame is open.
   if (renderer_) renderer_->EndFrame();
 }

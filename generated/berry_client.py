@@ -629,6 +629,10 @@ class BerryClient:
     def hud_create_panel(self, x, y):
         return self._call("hud.create_panel", x, y)
 
+    def hud_set_size(self, widget, width, height):
+        """Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame."""
+        return self._call("hud.set_size", widget, width, height)
+
     def hud_attach(self, widget):
         return self._call("hud.attach", widget)
 

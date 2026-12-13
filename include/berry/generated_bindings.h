@@ -211,6 +211,7 @@ inline const BindingSpec* BindingSpecs() {
       {"json_rpc.call", CapKind::Network, 4, "JsonRpc", nullptr, nullptr, nullptr},
       {"hud.create_label", CapKind::Hud, 1, "Hud", nullptr, nullptr, nullptr},
       {"hud.create_panel", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.set_size", CapKind::Hud, 3, "Hud", nullptr, nullptr, nullptr},
       {"hud.attach", CapKind::Hud, 1, "Hud", nullptr, nullptr, nullptr},
       {"hud.set_visible", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
       {"hud.tween", CapKind::Hud, 4, "Hud", nullptr, nullptr, nullptr},
@@ -538,7 +539,7 @@ inline const BindingSpec* BindingSpecs() {
   return kSpecs;
 }
 
-inline size_t BindingSpecCount() { return 495; }
+inline size_t BindingSpecCount() { return 496; }
 
 /// Returns the spec for `name`, or nullptr when it is not part of
 /// the generated API surface.
@@ -817,6 +818,7 @@ inline const char* const kJsonRpcNames[] = {
 inline const char* const kHudNames[] = {
     "hud.create_label",
     "hud.create_panel",
+    "hud.set_size",
     "hud.attach",
     "hud.set_visible",
     "hud.tween",
@@ -1198,7 +1200,7 @@ inline const ModuleBindings* ModuleBindingTable() {
       {"Network", kNetworkNames, 2},
       {"Ws", kWsNames, 10},
       {"JsonRpc", kJsonRpcNames, 1},
-      {"Hud", kHudNames, 6},
+      {"Hud", kHudNames, 7},
       {"Ui", kUiNames, 29},
       {"Perf", kPerfNames, 12},
       {"Input", kInputNames, 3},

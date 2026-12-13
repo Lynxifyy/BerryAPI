@@ -362,6 +362,10 @@ class BERRY_API BerryClient {
   /// bracket draws through it.
   Renderer* renderer() { return renderer_; }
 
+  /// Presents the batch the last EndFrame() deferred. Must run on a thread with
+  /// a current GL context (the game's render/present boundary).
+  bool PresentPending();
+
   //--- services (borrowed accessors) ---------------------------------------
 
   ScriptApi& api() { return *api_; }

@@ -108,6 +108,11 @@ class BERRY_API RenderSeam {
   /// value changes, so a seam that does not care ignores it. The default is a
   /// no-op, so a seam that never scales is unaffected.
   virtual void SetRenderScale(f32 scale) { (void)scale; }
+
+  /// Presents a batch that Present() deferred, on a thread with a current GL
+  /// context. Returns true when a batch was presented. A seam that presents
+  /// inline leaves the default (nothing deferred).
+  virtual bool FlushPending() { return false; }
 };
 
 // Minimal column-major 4x4 matrix.

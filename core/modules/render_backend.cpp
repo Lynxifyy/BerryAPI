@@ -13,6 +13,8 @@
 // into module.h, and the host harness (no GL) can link everything without
 // the backend pulling in egl/gles3 at build time.
 
+#include <atomic>
+#include <mutex>
 #include "berry/render_backend.h"
 #include "berry/logger.h"
 #include "berry/types.h"
@@ -215,10 +217,9 @@ class GlesOverlayBackend final : public IRenderBackend {
   bool Start() override {
     if (!running_) {
       if (!Init()) return false;
-      // Program build is deferred to first Present; just create buffers.
-      gl_.glGenBuffers(1, &vbo_);
-      gl_.glGenVertexArrays(1, &vao_);
-      running_ = (vbo_ != 0 && vao_ != 0);
+      // Start() runs when the client is built (the host's tick thread), where no EGL context is
+      // current. Create the GL objects lazily on the first PresentBatch, on the render thread.
+      running_ = true;
     }
     return running_;
   }
@@ -249,15 +250,17 @@ class GlesOverlayBackend final : public IRenderBackend {
   Vec2 SurfaceSize() const override {
     if (!gl_.eglGetCurrentDisplay || !gl_.eglGetCurrentSurface ||
         !gl_.eglQuerySurface) {
-      return Vec2(0, 0);
+      return CachedSize();
     }
     void* dpy = gl_.eglGetCurrentDisplay();
     void* surf = gl_.eglGetCurrentSurface(kEglDraw);
-    if (!dpy || !surf) return Vec2(0, 0);
+    if (!dpy || !surf) return CachedSize();
     int32_t w = 0, h = 0;
-    if (!gl_.eglQuerySurface(dpy, surf, kEglWidth, &w)) return Vec2(0, 0);
-    if (!gl_.eglQuerySurface(dpy, surf, kEglHeight, &h)) return Vec2(0, 0);
-    if (w <= 0 || h <= 0) return Vec2(0, 0);
+    if (!gl_.eglQuerySurface(dpy, surf, kEglWidth, &w)) return CachedSize();
+    if (!gl_.eglQuerySurface(dpy, surf, kEglHeight, &h)) return CachedSize();
+    if (w <= 0 || h <= 0) return CachedSize();
+    cachedW_.store(w, std::memory_order_relaxed);
+    cachedH_.store(h, std::memory_order_relaxed);
     return Vec2((f32)w, (f32)h);
   }
 
@@ -265,8 +268,17 @@ class GlesOverlayBackend final : public IRenderBackend {
   /// Triangles first (fills), then lines (strokes), both from the same vertex
   /// format and the same program, so a frame costs two `glDrawArrays` calls no
   /// matter how many primitives the script queued.
+  Vec2 CachedSize() const {
+    const int32_t w = cachedW_.load(std::memory_order_relaxed);
+    const int32_t h = cachedH_.load(std::memory_order_relaxed);
+    return (w > 0 && h > 0) ? Vec2((f32)w, (f32)h) : Vec2(0, 0);
+  }
+
   void PresentBatch(const DrawBatch& batch, const Vec2& screenSize) override {
+    (void)SurfaceSize();  // refresh the cache while the context is current
     if (!running_ || !EnsureProgram()) return;
+    if (vbo_ == 0) gl_.glGenBuffers(1, &vbo_);
+    if (vao_ == 0) gl_.glGenVertexArrays(1, &vao_);
 
     // Save the engine's GL state before changing it. The overlay draws into the
     // engine's current framebuffer, so every value it overwrites must be put
@@ -404,6 +416,11 @@ class GlesOverlayBackend final : public IRenderBackend {
   float proj_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   bool running_ = false;
   f32 renderScale_ = 1.0f;
+  // The tick thread has no current EGL context, so it cannot query the surface.
+  // PresentBatch runs with the context current; it refreshes this cache, which
+  // screenSize() then reads instead of falling back to (0,0).
+  mutable std::atomic<int32_t> cachedW_{0};
+  mutable std::atomic<int32_t> cachedH_{0};
 };
 
 }  // namespace
@@ -453,8 +470,34 @@ class BackendSeam final : public RenderSeam {
                const Vec2& screenSize) override {
     (void)texts;   // text is rasterised by the backend's own glyph path
     if (!backend_) return;
+    // The tick thread that calls this has no current EGL context, so the batch
+    // is staged here and presented by FlushPending() from the render thread's
+    // present boundary, where the context is current.
+    std::lock_guard<std::mutex> lk(mutex_);
     BatchBuilder::Build(lines, rects, circles, &batch_);
-    backend_->PresentBatch(batch_, screenSize);
+    pendingSize_ = screenSize;
+    hasPending_ = true;
+  }
+
+  bool FlushPending() override {
+    if (!backend_) return false;
+    // Refresh the surface-size cache every swap, even with no batch pending: the
+    // tick thread has no current context, and a 0x0 screen culls every rect
+    // before it ever reaches this seam.
+    (void)backend_->SurfaceSize();
+    DrawBatch batch;
+    Vec2 size;
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      if (!hasPending_) return false;
+      batch = batch_;
+      size = pendingSize_;
+      hasPending_ = false;
+    }
+    if (!backend_) return false;
+    if (size.x <= 0 || size.y <= 0) size = backend_->SurfaceSize();
+    backend_->PresentBatch(batch, size);
+    return true;
   }
 
   void SetRenderScale(f32 scale) override {
@@ -463,7 +506,10 @@ class BackendSeam final : public RenderSeam {
 
  private:
   IRenderBackend* backend_ = nullptr;
+  std::mutex mutex_;
   DrawBatch batch_;
+  Vec2 pendingSize_{0, 0};
+  bool hasPending_ = false;
 };
 
 }  // namespace

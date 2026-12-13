@@ -1,6 +1,6 @@
 {
   "api_version": "1.1.0",
-  "binding_count": 495,
+  "binding_count": 496,
   "capabilities": [
     {
       "capability": "audio",
@@ -338,6 +338,7 @@
           "bindings": [
             "hud.create_label",
             "hud.create_panel",
+            "hud.set_size",
             "hud.attach",
             "hud.set_visible",
             "hud.tween",

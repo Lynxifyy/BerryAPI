@@ -285,6 +285,7 @@ Capability: `hud`.
 | --- | --- | --- |
 | `hud.create_label(text: string) -> Widget` | `hud` | Retained-mode HUD widget tree. |
 | `hud.create_panel(x: number, y: number) -> Widget` | `hud` | - |
+| `hud.set_size(widget: Widget, width: number, height: number) -> nil` | `hud` | Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame. |
 | `hud.attach(widget: Widget) -> nil` | `hud` | - |
 | `hud.set_visible(widget: Widget, visible: bool) -> nil` | `hud` | - |
 | `hud.tween(widget: Widget, prop: string, to: number, ms: number) -> nil` | `hud` | - |

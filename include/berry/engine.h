@@ -132,6 +132,10 @@ class BERRY_API Engine {
   /// registries, script host) and drives them on the tick/frame. Created by
   /// `Attach` when the config enables it; null otherwise.
   BerryClient* Client() { return client_.get(); }
+
+  /// Presents the deferred overlay batch on the calling thread. Safe when no
+  /// client or no pending batch exists.
+  bool PresentPending();
   const BerryClient* Client() const { return client_.get(); }
 
   // Tick -------------------------------------------------------------------

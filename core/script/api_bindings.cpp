@@ -2126,6 +2126,18 @@ size_t ScriptApi::InstallBindings(ScriptBindings* out) {
     return ScriptValue::Num((f64)handle);
   });
 
+  install("hud.set_size", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.set_size: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    const f32 w = (f32)args[1].AsNumber();
+    const f32 h = (f32)args[2].AsNumber();
+    PostRender([this, handle, w, h] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->SetSize(id, Vec2(w, h));
+    });
+    return ScriptValue::Nil();
+  });
+
   install("hud.attach", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
     if (!services_.hud) { ctx.RaiseError("hud.attach: hud unavailable"); return ScriptValue::Nil(); }
     const u64 handle = (u64)args[0].AsNumber();
