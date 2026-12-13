@@ -163,8 +163,20 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     gl_.eglGetProcAddress =
         (void* (*)(const char*))dlsym(RTLD_DEFAULT, "eglGetProcAddress");
     if (!gl_.eglGetProcAddress) {
+      // Android loads libEGL into the app's linker namespace, where RTLD_DEFAULT cannot see it.
+      // Resolve it through an explicit handle instead of treating the host as headless.
+      egl_ = dlopen("libEGL.so", RTLD_NOW | RTLD_GLOBAL);
+      if (egl_ != nullptr) {
+        gl_.eglGetProcAddress = (void* (*)(const char*))dlsym(egl_, "eglGetProcAddress");
+      }
+    }
+    if (!gl_.eglGetProcAddress) {
       Log::Warn("CosmeticGles: no eglGetProcAddress — mesh path off");
       return false;
+    }
+    if (gles_ == nullptr) {
+      gles_ = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
+      if (gles_ == nullptr) gles_ = dlopen("libGLESv3.so", RTLD_NOW | RTLD_GLOBAL);
     }
     Load("glCreateProgram", &gl_.glCreateProgram);
     Load("glCreateShader", &gl_.glCreateShader);
@@ -490,10 +502,15 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
   template <typename Fn>
   void Load(const char* name, Fn* out) {
     void* p = dlsym(RTLD_DEFAULT, name);
+    if (p == nullptr && gl_.eglGetProcAddress != nullptr) p = gl_.eglGetProcAddress(name);
+    if (p == nullptr && egl_ != nullptr) p = dlsym(egl_, name);
+    if (p == nullptr && gles_ != nullptr) p = dlsym(gles_, name);
     if (p) std::memcpy(out, &p, sizeof(p));
   }
 
   GlProcs gl_{};
+  void* egl_ = nullptr;
+  void* gles_ = nullptr;
   bool ready_ = false;
   uint32_t program_ = 0;
   uint32_t vao_ = 0;

@@ -144,8 +144,21 @@ class GlesOverlayBackend final : public IRenderBackend {
     gl_.eglGetProcAddress =
         (void* (*)(const char*))dlsym(RTLD_DEFAULT, "eglGetProcAddress");
     if (!gl_.eglGetProcAddress) {
+      // Android loads libEGL into the app's linker namespace, where RTLD_DEFAULT cannot see it.
+      // Resolve it through an explicit handle instead of treating the host as headless.
+      egl_ = dlopen("libEGL.so", RTLD_NOW | RTLD_GLOBAL);
+      if (egl_ != nullptr) {
+        gl_.eglGetProcAddress = (void* (*)(const char*))dlsym(egl_, "eglGetProcAddress");
+      }
+    }
+    if (!gl_.eglGetProcAddress) {
       Log::Warn("GlesBackend: no eglGetProcAddress (headless?) — overlay off");
       return false;
+    }
+    if (gles_ == nullptr) {
+      // Core GLES entry points live in libGLESv2/3, not in the eglGetProcAddress extension table.
+      gles_ = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
+      if (gles_ == nullptr) gles_ = dlopen("libGLESv3.so", RTLD_NOW | RTLD_GLOBAL);
     }
     Load("eglGetCurrentDisplay", &gl_.eglGetCurrentDisplay);
     Load("eglGetCurrentSurface", &gl_.eglGetCurrentSurface);
@@ -377,10 +390,15 @@ class GlesOverlayBackend final : public IRenderBackend {
   template <typename Fn>
   void Load(const char* name, Fn* out) {
     void* p = dlsym(RTLD_DEFAULT, name);
+    if (p == nullptr && gl_.eglGetProcAddress != nullptr) p = gl_.eglGetProcAddress(name);
+    if (p == nullptr && egl_ != nullptr) p = dlsym(egl_, name);
+    if (p == nullptr && gles_ != nullptr) p = dlsym(gles_, name);
     if (p) std::memcpy(out, &p, sizeof(p));
   }
 
   GlProcs gl_{};
+  void* egl_ = nullptr;
+  void* gles_ = nullptr;
   uint32_t vbo_ = 0, vao_ = 0, program_ = 0;
   int32_t projLoc_ = -1;
   float proj_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
