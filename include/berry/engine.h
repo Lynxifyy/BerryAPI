@@ -196,6 +196,12 @@ class BERRY_API Engine {
 extern "C" {
 BERRY_API int BERRY_Inject();
 BERRY_API int BERRY_InjectWithConfig(const BerryConfigC* cfg);
+
+// Drives the engine from the host's own game tick and frame pump. The library installs no tick or
+// frame hook of its own: the host calls these on the thread that already runs the game's tick and
+// render frame, so the modules and the script worker see the same cadence as the host.
+BERRY_API void BERRY_OnGameTick(std::int64_t tick);
+BERRY_API void BERRY_OnFrame();
 BERRY_API void BERRY_Detach();
 BERRY_API int BERRY_IsAttached();
 BERRY_API const char* BERRY_Version();

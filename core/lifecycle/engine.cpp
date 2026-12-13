@@ -396,6 +396,22 @@ BERRY_API int BERRY_InjectWithConfig(const BerryConfigC* cfg) {
   }
 }
 
+BERRY_API void BERRY_OnGameTick(std::int64_t tick) {
+  try {
+    Berry::Engine::Instance().OnGameTick(static_cast<Berry::GameTick>(tick));
+  } catch (...) {
+    // A script or module fault must not unwind through the game's tick.
+  }
+}
+
+BERRY_API void BERRY_OnFrame() {
+  try {
+    Berry::Engine::Instance().OnFrame();
+  } catch (...) {
+    // A render fault must not unwind through the game's frame.
+  }
+}
+
 BERRY_API void BERRY_Detach() {
   try {
     WaitForAutoAttach();

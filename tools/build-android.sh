@@ -228,33 +228,43 @@ OBJS=()
 for s in "${SRCS[@]}"; do
   obj="$OUT/${s//\//_}.o"
   echo "  CXX $s"
-  "$CXX" "${COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj"
+  "$CXX" "${COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj" &
+  while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n; done
   OBJS+=("$obj")
 done
+wait
 for s in "${LUAU_SRCS[@]}"; do
   obj="$OUT/${s//\//_}.o"
   echo "  LUAU $s"
-  "$CXX" "${LUAU_FLAGS[@]}" -c "$ROOT/$s" -o "$obj"
+  "$CXX" "${LUAU_FLAGS[@]}" -c "$ROOT/$s" -o "$obj" &
+  while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n; done
   OBJS+=("$obj")
 done
+wait
 for s in "${C_SRCS[@]}"; do
   obj="$OUT/${s//\//_}.o"
   echo "  CC  $s"
-  "$CC" "${C_COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj"
+  "$CC" "${C_COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj" &
+  while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n; done
   OBJS+=("$obj")
 done
+wait
 for s in "${LZ4_SRCS[@]}"; do
   obj="$OUT/${s//\//_}.o"
   echo "  LZ4 $s"
-  "$CC" "${LZ4_COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj"
+  "$CC" "${LZ4_COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj" &
+  while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n; done
   OBJS+=("$obj")
 done
+wait
 for s in "${MBEDTLS_SRCS[@]}"; do
   obj="$OUT/${s//\//_}.o"
   echo "  TLS $s"
-  "$CC" "${MBEDTLS_COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj"
+  "$CC" "${MBEDTLS_COMMON_FLAGS[@]}" -c "$ROOT/$s" -o "$obj" &
+  while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n; done
   OBJS+=("$obj")
 done
+wait
 
 "$CXX" "${LDFLAGS[@]}" "${OBJS[@]}" -o "$OUT/libBerryAPI.so"
 "$STRIP" --strip-unneeded "$OUT/libBerryAPI.so"
