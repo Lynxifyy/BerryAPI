@@ -147,6 +147,9 @@ class BERRY_API Engine {
 
   u64 TicksPerSecond() const { return 20; }
 
+  /// Frames delivered through OnFrame since attach (the host's frame pump).
+  u64 FrameCount() const { return frames_.load(std::memory_order_relaxed); }
+
   EngineConfig& Config() { return cfg_; }
 
  private:
@@ -167,6 +170,7 @@ class BERRY_API Engine {
   /// destroyed before them (its services hold the world/render handles).
   std::unique_ptr<BerryClient> client_;
   std::atomic<GameTick> currentTick_{0};
+  std::atomic<u64> frames_{0};
   std::atomic<bool> attached_{false};
   EngineConfig cfg_;
   GameTick lastFrameTick_ = 0;
@@ -202,6 +206,25 @@ BERRY_API int BERRY_InjectWithConfig(const BerryConfigC* cfg);
 // render frame, so the modules and the script worker see the same cadence as the host.
 BERRY_API void BERRY_OnGameTick(std::int64_t tick);
 BERRY_API void BERRY_OnFrame();
+
+/// Live script-host state. `name`, `version` and `last_error` are borrowed and stay valid only
+/// until the next tick or reload; copy them before returning to the caller's loop.
+typedef struct BerryScriptStatusC {
+  std::uint32_t size;
+  std::uint32_t abi_version;
+  int loaded;
+  int suspended;
+  const char* name;
+  const char* version;
+  const char* last_error;
+  std::uint64_t ticks;
+  std::uint64_t frames;
+} BerryScriptStatusC;
+
+/// Fills `out` from the live host. Returns 0 when the struct is null or its size/ABI do not match.
+BERRY_API int BERRY_ScriptStatus(BerryScriptStatusC* out);
+/// Runs one pending reload check; 1 when a new revision was accepted.
+BERRY_API int BERRY_ScriptReload();
 BERRY_API void BERRY_Detach();
 BERRY_API int BERRY_IsAttached();
 BERRY_API const char* BERRY_Version();

@@ -300,6 +300,7 @@ void Engine::OnFrame() {
   if (!attached_.load()) return;
   ThreadModel::Instance().Enter(ThreadRole::Render);
   ThreadModel::Instance().AssertRender();
+  frames_.fetch_add(1, std::memory_order_relaxed);
   // The replay mod's frame work: pump the loopback playback server and advance
   // the local review on the frame clock. Both are driven here, so playback and
   // the review work whether or not a script is loaded. The review's own draw
@@ -409,6 +410,49 @@ BERRY_API void BERRY_OnFrame() {
     Berry::Engine::Instance().OnFrame();
   } catch (...) {
     // A render fault must not unwind through the game's frame.
+  }
+}
+
+BERRY_API int BERRY_ScriptStatus(BerryScriptStatusC* out) {
+  if (out == nullptr || out->size != sizeof(BerryScriptStatusC) ||
+      out->abi_version != BERRY_ABI_VERSION) {
+    return 0;
+  }
+  out->loaded = 0;
+  out->suspended = 0;
+  out->name = "";
+  out->version = "";
+  out->last_error = "";
+  out->ticks = 0;
+  out->frames = 0;
+  try {
+    Berry::Engine& engine = Berry::Engine::Instance();
+    out->ticks = static_cast<std::uint64_t>(engine.Tick());
+    out->frames = static_cast<std::uint64_t>(engine.FrameCount());
+    Berry::BerryClient* client = engine.Client();
+    if (client == nullptr) return 1;
+    if (Berry::LoadedScript* script = client->script()) {
+      if (Berry::ScriptHost* host = script->host()) {
+        out->loaded = host->loaded() ? 1 : 0;
+        out->suspended = host->suspended() ? 1 : 0;
+        if (host->lastError().occurred) out->last_error = host->lastError().message.c_str();
+      }
+      out->name = script->manifest().name.c_str();
+      out->version = script->manifest().version.c_str();
+    }
+    if (!client->lastScriptError().empty()) out->last_error = client->lastScriptError().c_str();
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
+
+BERRY_API int BERRY_ScriptReload() {
+  try {
+    Berry::BerryClient* client = Berry::Engine::Instance().Client();
+    return (client != nullptr && client->ReloadScript()) ? 1 : 0;
+  } catch (...) {
+    return 0;
   }
 }
 
