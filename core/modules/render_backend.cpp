@@ -71,6 +71,7 @@ struct GlProcs {
   void (*(glGetProgramInfoLog))(uint32_t, int32_t, int32_t*, char*);
   void (*(glUniform1i))(int32_t, int32_t);
   void (*(glViewport))(int32_t, int32_t, int32_t, int32_t);
+  void (*(glScissor))(int32_t, int32_t, int32_t, int32_t);
   uint32_t (*(glCreateProgram))(void);
   uint32_t (*(glCreateShader))(uint32_t);
   void (*(glDeleteShader))(uint32_t);
@@ -100,6 +101,15 @@ constexpr uint32_t kGlCurrentProgram    = 0x8B8D;
 constexpr uint32_t kGlVertexArrayBinding = 0x85B5;
 constexpr uint32_t kGlBlendSrcRgb       = 0x80C9;
 constexpr uint32_t kGlBlendDstRgb       = 0x80CA;
+// Tests that clip or discard an overlay drawn after the engine's own pass: a
+// scissor box or a depth buffer left over from the 3D pass hides most of a HUD
+// quad (the "thin band at the left edge" defect), so each is switched off for
+// the present and put back afterwards.
+constexpr uint32_t kGlScissorTest       = 0x0C11;
+constexpr uint32_t kGlScissorBox        = 0x0C10;
+constexpr uint32_t kGlDepthTest         = 0x0B71;
+constexpr uint32_t kGlCullFace          = 0x0B44;
+constexpr uint32_t kGlStencilTest       = 0x0B90;
 
 // EGL enums for SurfaceSize(). EGL_DRAW = 0x3059, EGL_WIDTH = 0x3057,
 // EGL_HEIGHT = 0x3056.
@@ -192,6 +202,7 @@ class GlesOverlayBackend final : public IRenderBackend {
     Load("glGetProgramInfoLog", &gl_.glGetProgramInfoLog);
     Load("glUniform1i",    &gl_.glUniform1i);
     Load("glViewport",     &gl_.glViewport);
+    Load("glScissor",      &gl_.glScissor);
     Load("glCreateProgram",&gl_.glCreateProgram);
     Load("glCreateShader", &gl_.glCreateShader);
     Load("glDeleteShader", &gl_.glDeleteShader);
@@ -284,17 +295,26 @@ class GlesOverlayBackend final : public IRenderBackend {
     // engine's current framebuffer, so every value it overwrites must be put
     // back or the engine's next draw inherits the overlay's viewport/program.
     int32_t prevViewport[4] = {0, 0, 0, 0};
+    int32_t prevScissor[4] = {0, 0, 0, 0};
     int32_t prevProgram = 0, prevVao = 0;
     int32_t prevBlendSrc = (int32_t)kGlSrcAlpha, prevBlendDst = (int32_t)kGlOneMinusSrcAlpha;
-    bool hadBlend = false;
+    bool hadBlend = false, hadScissor = false, hadDepth = false;
+    bool hadCull = false, hadStencil = false;
     if (gl_.glGetIntegerv) {
       gl_.glGetIntegerv(kGlViewport, prevViewport);
+      gl_.glGetIntegerv(kGlScissorBox, prevScissor);
       gl_.glGetIntegerv(kGlCurrentProgram, &prevProgram);
       gl_.glGetIntegerv(kGlVertexArrayBinding, &prevVao);
       gl_.glGetIntegerv(kGlBlendSrcRgb, &prevBlendSrc);
       gl_.glGetIntegerv(kGlBlendDstRgb, &prevBlendDst);
     }
-    if (gl_.glIsEnabled) hadBlend = gl_.glIsEnabled(kGlBlend) != 0;
+    if (gl_.glIsEnabled) {
+      hadBlend = gl_.glIsEnabled(kGlBlend) != 0;
+      hadScissor = gl_.glIsEnabled(kGlScissorTest) != 0;
+      hadDepth = gl_.glIsEnabled(kGlDepthTest) != 0;
+      hadCull = gl_.glIsEnabled(kGlCullFace) != 0;
+      hadStencil = gl_.glIsEnabled(kGlStencilTest) != 0;
+    }
 
     if (screenSize.x > 0 && screenSize.y > 0) {
       const int32_t vw = (int32_t)(screenSize.x * renderScale_);
@@ -302,6 +322,12 @@ class GlesOverlayBackend final : public IRenderBackend {
       gl_.glViewport(0, 0, vw > 0 ? vw : 1, vh > 0 ? vh : 1);
       Ortho(proj_, screenSize.x, screenSize.y);
     }
+    // The overlay is 2D screen geometry: nothing from the 3D pass may clip or
+    // discard it. Each test is restored below.
+    gl_.glDisable(kGlScissorTest);
+    gl_.glDisable(kGlDepthTest);
+    gl_.glDisable(kGlCullFace);
+    gl_.glDisable(kGlStencilTest);
     gl_.glUseProgram(program_);
     gl_.glUniformMatrix4fv(projLoc_, 1, 0, proj_);
     gl_.glEnable(kGlBlend);
@@ -325,7 +351,13 @@ class GlesOverlayBackend final : public IRenderBackend {
       gl_.glBindVertexArray((uint32_t)prevVao);
       gl_.glBlendFunc((uint32_t)prevBlendSrc, (uint32_t)prevBlendDst);
     }
-    if (gl_.glIsEnabled && !hadBlend) gl_.glDisable(kGlBlend);
+    if (gl_.glGetIntegerv) gl_.glScissor(prevScissor[0], prevScissor[1], prevScissor[2],
+                                         prevScissor[3]);
+    if (!hadBlend) gl_.glDisable(kGlBlend);
+    if (hadScissor) gl_.glEnable(kGlScissorTest);
+    if (hadDepth) gl_.glEnable(kGlDepthTest);
+    if (hadCull) gl_.glEnable(kGlCullFace);
+    if (hadStencil) gl_.glEnable(kGlStencilTest);
   }
 
  private:
