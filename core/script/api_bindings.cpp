@@ -83,6 +83,27 @@ size_t RenderCommandQueue::capacity() const { return capacity_; }
 
 namespace {
 
+// At most kInjectionBurst synthesised presses, refilling over one second. A
+// macro needs a handful per second; a runaway loop would need thousands, and
+// that is the shape of an auto-clicker a server bans for.
+constexpr u32 kInjectionBurst = 32;
+constexpr u64 kInjectionWindowMs = 1000;
+
+bool TakeInjectionBudget(u64 nowMs) {
+  static std::mutex mutex;
+  static u64 windowStart = 0;
+  static u32 used = 0;
+  std::lock_guard<std::mutex> lk(mutex);
+  if (windowStart == 0 || nowMs < windowStart || nowMs - windowStart >= kInjectionWindowMs) {
+    windowStart = nowMs;
+    used = 0;
+  }
+  if (used >= kInjectionBurst) return false;
+  ++used;
+  return true;
+}
+
+
 /// The capability a generated binding requires, as the runtime gate wants it.
 ///
 /// Network bindings are registered kind-level (`network:*`) exactly like the
@@ -2166,6 +2187,148 @@ size_t ScriptApi::InstallBindings(ScriptBindings* out) {
     return ScriptValue::Nil();
   });
 
+  install("hud.set_size", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.set_size: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    const f32 w = (f32)args[1].AsNumber();
+    const f32 h = (f32)args[2].AsNumber();
+    PostRender([this, handle, w, h] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->SetSize(id, Vec2(w, h));
+    });
+    return ScriptValue::Nil();
+  });
+
+  install("hud.set_text", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.set_text: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    const std::string text = args[1].ToDisplay();
+    PostRender([this, handle, text] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->SetText(id, text);
+    });
+    return ScriptValue::Nil();
+  });
+
+  install("hud.set_value", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.set_value: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    const f32 value = (f32)args[1].AsNumber();
+    PostRender([this, handle, value] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->SetValue(id, value);
+    });
+    return ScriptValue::Nil();
+  });
+
+  // The role is parsed here, not in the render command: an unknown role must
+  // be an error the script sees, not a silent no-op on another thread.
+  install("hud.set_color", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.set_color: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    const std::string role = Lower(args[1].ToDisplay());
+    HudColorRole color;
+    if (role == "text") color = HudColorRole::Text;
+    else if (role == "muted") color = HudColorRole::Muted;
+    else if (role == "accent") color = HudColorRole::Accent;
+    else if (role == "background") color = HudColorRole::Background;
+    else if (role == "good") color = HudColorRole::Good;
+    else if (role == "warn") color = HudColorRole::Warn;
+    else if (role == "bad") color = HudColorRole::Bad;
+    else {
+      ctx.RaiseError("hud.set_color: unknown role '" + role + "'");
+      return ScriptValue::Nil();
+    }
+    PostRender([this, handle, color] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->SetColor(id, color);
+    });
+    return ScriptValue::Nil();
+  });
+
+  install("hud.push_sample", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.push_sample: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    const f32 sample = (f32)args[1].AsNumber();
+    PostRender([this, handle, sample] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->PushSample(id, sample);
+    });
+    return ScriptValue::Nil();
+  });
+
+  install("hud.create_bar", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.create_bar: hud unavailable"); return ScriptValue::Num(0); }
+    const f32 x = (f32)args[0].AsNumber();
+    const f32 y = (f32)args[1].AsNumber();
+    const u64 handle = AllocWidgetHandle();
+    PostRender([this, handle, x, y] {
+      if (!services_.hud) return;
+      const WidgetId id = services_.hud->Create(WidgetKind::Bar);
+      services_.hud->SetOffset(id, Vec2(x, y));
+      SetWidgetId(handle, id);
+    });
+    return ScriptValue::Num((f64)handle);
+  });
+
+  install("hud.create_graph", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.create_graph: hud unavailable"); return ScriptValue::Num(0); }
+    const f32 x = (f32)args[0].AsNumber();
+    const f32 y = (f32)args[1].AsNumber();
+    const u64 handle = AllocWidgetHandle();
+    PostRender([this, handle, x, y] {
+      if (!services_.hud) return;
+      const WidgetId id = services_.hud->Create(WidgetKind::Graph);
+      services_.hud->SetOffset(id, Vec2(x, y));
+      SetWidgetId(handle, id);
+    });
+    return ScriptValue::Num((f64)handle);
+  });
+
+  // The kind is parsed here so an unknown one is an error the script sees.
+  install("hud.create_child", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.create_child: hud unavailable"); return ScriptValue::Num(0); }
+    const u64 parentHandle = (u64)args[0].AsNumber();
+    const std::string kindName = Lower(args[1].ToDisplay());
+    const std::string text = args[2].ToDisplay();
+    WidgetKind kind;
+    if (kindName == "label") kind = WidgetKind::Label;
+    else if (kindName == "bar") kind = WidgetKind::Bar;
+    else if (kindName == "graph") kind = WidgetKind::Graph;
+    else if (kindName == "row") kind = WidgetKind::Row;
+    else if (kindName == "column") kind = WidgetKind::Column;
+    else if (kindName == "panel") kind = WidgetKind::Panel;
+    else {
+      ctx.RaiseError("hud.create_child: unknown kind '" + kindName + "'");
+      return ScriptValue::Num(0);
+    }
+    const u64 handle = AllocWidgetHandle();
+    PostRender([this, handle, parentHandle, kind, text] {
+      WidgetId parent = 0;
+      if (!services_.hud || !ResolveWidgetId(parentHandle, &parent)) return;
+      SetWidgetId(handle, services_.hud->CreateChild(parent, kind, text));
+    });
+    return ScriptValue::Num((f64)handle);
+  });
+
+  install("hud.remove", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.remove: hud unavailable"); return ScriptValue::Nil(); }
+    const u64 handle = (u64)args[0].AsNumber();
+    PostRender([this, handle] {
+      WidgetId id = 0;
+      if (services_.hud && ResolveWidgetId(handle, &id)) services_.hud->Remove(id);
+    });
+    return ScriptValue::Nil();
+  });
+
+  // Pure: the width comes from the theme, so this answers on the script thread
+  // without waiting a frame for the render command queue.
+  install("hud.measure_text", [this](ScriptContext& ctx, const std::vector<ScriptValue>& args) {
+    if (!services_.hud) { ctx.RaiseError("hud.measure_text: hud unavailable"); return ScriptValue::Num(0); }
+    return ScriptValue::Num((f64)services_.hud->MeasureText(args[0].ToDisplay(),
+                                                            (f32)args[1].AsNumber()));
+  });
+
   install("hud.stats", [this](ScriptContext&, const std::vector<ScriptValue>&) {
     if (!services_.hud) return ScriptValue::Nil();
     const HudStats s = services_.hud->stats();
@@ -2175,6 +2338,7 @@ size_t ScriptApi::InstallBindings(ScriptBindings* out) {
     t["widgets_drawn"] = ScriptValue::Num((f64)s.widgetsDrawn);
     t["widgets_culled"] = ScriptValue::Num((f64)s.widgetsCulled);
     t["primitives"] = ScriptValue::Num((f64)s.primitives);
+    t["text_truncated"] = ScriptValue::Num((f64)s.textTruncated);
     return ScriptValue::Tbl(std::move(t));
   });
 
@@ -2954,6 +3118,23 @@ size_t ScriptApi::InstallBindings(ScriptBindings* out) {
   install("intent.disabled_groups", [this](ScriptContext&, const std::vector<ScriptValue>&) {
     if (!services_.intents) return ScriptValue::Str("");
     return ScriptValue::Str(IntentGroupList(services_.intents->disabledGroups()));
+  });
+
+  // The write side of the intent layer, and the only one: a synthesised press.
+  // Every other intent is a declaration a module implements itself, so a
+  // request for it is refused rather than silently succeeding. A request needs
+  // the policy's verdict (an unknown name, a world write, or a group the server
+  // profile disabled all fail), an installed injector, and a rate budget: a
+  // runaway script must not turn the client into an auto-clicker, so presses are
+  // capped per second rather than per frame.
+  install("intent.request", [this](ScriptContext&, const std::vector<ScriptValue>& args) {
+    const IntentKind k = IntentKindFromName(args[0].AsString());
+    if (k != IntentKind::UseInput) return ScriptValue::Bool(false);
+    if (!services_.intents || services_.intents->Validate(k) != IntentResult::Ok) {
+      return ScriptValue::Bool(false);
+    }
+    if (!TakeInjectionBudget(NowMs())) return ScriptValue::Bool(false);
+    return ScriptValue::Bool(InjectInput(IntentKindName(k), 0) != 0);
   });
 
   install("intent.list", [this](ScriptContext&, const std::vector<ScriptValue>&) {

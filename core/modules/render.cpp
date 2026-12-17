@@ -218,6 +218,10 @@ void Renderer::EndFrame() {
   inFrame_ = false;
 }
 
+void Renderer::FlushPending() {
+  if (seam_) seam_->FlushPending();
+}
+
 bool Renderer::ClipBox(Rect2D* box, bool exact) const {
   if (clips_.empty()) return true;
   Rect2D r = Normalized(*box);

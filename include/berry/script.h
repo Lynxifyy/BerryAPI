@@ -517,6 +517,10 @@ class BERRY_API ScriptHost {
   const ScriptError& lastError() const { return lastError_; }
   u64 Invocations() const { return invocations_; }
   u64 Faults() const { return faults_; }
+  /// Hooks actually run, per kind: what the host's live status reports, so a
+  /// loader can tell a loaded-but-idle script from a ticking one.
+  u64 Ticks() const { return ticks_; }
+  u64 Frames() const { return frames_; }
 
   /// Sets the bindings this host exposes (shared, not owned).
   void SetBindings(const ScriptBindings* bindings);
@@ -550,6 +554,8 @@ class BERRY_API ScriptHost {
   ScriptError lastError_;
   u64 invocations_ = 0;
   u64 faults_ = 0;
+  u64 ticks_ = 0;
+  u64 frames_ = 0;
 };
 
 //----------------------------------------------------------------------------

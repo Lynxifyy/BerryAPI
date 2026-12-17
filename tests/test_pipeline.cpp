@@ -570,8 +570,8 @@ static void TestBackendSeam() {
   r.Attach(seam);
   r.BeginFrame(Vec2(800, 600));
 
-  // A filled rect and a line, then present: the backend sees the coalesced
-  // batch, not the primitive list.
+  // A filled rect and a line. EndFrame stages the coalesced batch (the tick
+  // thread has no GL context); the swap boundary draws it.
   Rect2D box;
   box.min = Vec2(10, 10);
   box.max = Vec2(50, 50);
@@ -582,16 +582,24 @@ static void TestBackendSeam() {
   r.DrawLine(Vec2(0, 0), Vec2(100, 100), Rgba::Blue());
   r.EndFrame();
 
+  CHECK(backend.calls == 0);   // staged, not drawn
+  r.FlushPending();
   CHECK(backend.calls == 1);
   CHECK(Near(backend.lastScreen.x, 800.0f));
   CHECK(backend.batch.triangleCount() == 2);   // the fill
   CHECK(backend.batch.lineCount() == 5);       // the outline plus the line
   CHECK(!backend.batch.empty());
 
-  // A frame with nothing to draw presents an empty batch, and the backend is
-  // still called (the seam does not second-guess the frame).
+  // A flush with nothing staged draws nothing, so a caller may fire it every
+  // present without paying for a duplicate batch.
+  r.FlushPending();
+  CHECK(backend.calls == 1);
+
+  // A frame with nothing to draw still stages, and the backend is still called
+  // (the seam does not second-guess the frame).
   r.BeginFrame(Vec2(800, 600));
   r.EndFrame();
+  r.FlushPending();
   CHECK(backend.calls == 2);
   CHECK(backend.batch.empty());
 

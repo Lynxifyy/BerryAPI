@@ -325,10 +325,28 @@ export interface Hud {
   /** Retained-mode HUD widget tree. */
   create_label(text: string): WidgetId;
   create_panel(x: number, y: number): WidgetId;
+  /** Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame. */
+  set_size(widget: WidgetId, width: number, height: number): void;
   attach(widget: WidgetId): void;
   set_visible(widget: WidgetId, visible: boolean): void;
   tween(widget: WidgetId, prop: string, to: number, ms: number): void;
-  /** The HUD's frame counters as {frames, layout_passes, widgets_drawn, widgets_culled, primitives}. `widgets_culled` counts widgets skipped because they were off-screen or hidden; `layout_passes` counts the subtrees re-laid-out this frame (the retained tree re-lays out only what was dirtied). */
+  /** Replaces a label's text. The change is applied on the render thread and dirties the layout only when the new text measures differently. */
+  set_text(widget: WidgetId, text: string): void;
+  /** Sets a Bar's value, clamped to the widget's [minValue, maxValue] mapping. Use `tween` for an animated change. */
+  set_value(widget: WidgetId, value: number): void;
+  /** Retints a widget with a theme role: text, muted, accent, background, good, warn or bad. An unknown role is an error, not a silent no-op. */
+  set_color(widget: WidgetId, role: string): void;
+  /** Pushes one sample onto a Graph's history, dropping the oldest past the widget's capacity. */
+  push_sample(widget: WidgetId, sample: number): void;
+  create_bar(x: number, y: number): WidgetId;
+  create_graph(x: number, y: number): WidgetId;
+  /** Creates a child of `parent` that the parent lays out in its own flow. `kind` is label, bar, graph, row, column or panel; an unknown kind is an error. */
+  create_child(parent: WidgetId, kind: string, text: string): WidgetId;
+  /** Removes a widget and its subtree from the tree. */
+  remove(widget: WidgetId): void;
+  /** The advance width of `text` in pixels at `scale`. There is no font atlas on this path, so the width is the same per-character cell the label draw uses — a panel sized from it fits the label exactly, though it is not glyph-exact. Both arguments are required: the binding gate enforces the declared arity. */
+  measure_text(text: string, scale: number): number;
+  /** The HUD's frame counters as {frames, layout_passes, widgets_drawn, widgets_culled, primitives, text_truncated}. `widgets_culled` counts widgets skipped because they were off-screen or hidden; `text_truncated` counts labels cut to fit an explicit box this frame; `layout_passes` counts the subtrees re-laid-out this frame (the retained tree re-lays out only what was dirtied). */
   stats(): Record<string, unknown>;
 }
 
@@ -515,6 +533,8 @@ export interface Events {
 export interface Intent {
   /** Intent layer. A script does not mutate the world; it requests an intent and a policy layer validates it. Client-side intents (zoom, freelook, fov, perspective, keybind, hud, nametag, cosmetic, sound, crystal_advise) are what normal player input could do or what stays on this screen. World writes are denied. A server policy profile can disable whole groups on servers that ban client mods. This module is the read side: query what is allowed here. It carries the input grant, the capability the client-side intent groups share. */
   allowed(name: string): boolean;
+  /** The write side of the intent layer, and the only one: a synthesised press. Only `use_input` has an action behind it; every other name is refused, as are a world write, a group the server profile disabled, a host with no injector installed, and a script past its budget of 32 presses per second. True only when the press was delivered. */
+  request(name: string): boolean;
   classify(name: string): string;
   server(): string;
   profile(): string;

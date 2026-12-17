@@ -507,6 +507,25 @@ class BERRY_API BerryClient {
   /// success or when no script is configured.
   const std::string& lastScriptError() const { return lastScriptError_; }
 
+  /// The live script-host state, as `BERRY_ScriptStatus` reports it. `loaded`
+  /// is false when no script is configured or its host is not running; the
+  /// strings are empty then. `lastError` carries the fault of a host that
+  /// faulted, or the reason a configured script never loaded.
+  struct ScriptStatusInfo {
+    bool loaded = false;
+    bool suspended = false;
+    std::string name;
+    std::string version;
+    std::string lastError;
+    u64 ticks = 0;
+    u64 frames = 0;
+  };
+  ScriptStatusInfo ScriptStatus();
+
+  /// Presents the overlay batch the last frame staged. Called on the render
+  /// thread at the swap boundary; a no-op when no frame staged one.
+  void FlushPending();
+
  private:
   /// Wires the world handle and builds the ScriptApi::Services from the owned
   /// services.

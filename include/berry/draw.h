@@ -108,6 +108,13 @@ class BERRY_API RenderSeam {
   /// value changes, so a seam that does not care ignores it. The default is a
   /// no-op, so a seam that never scales is unaffected.
   virtual void SetRenderScale(f32 scale) { (void)scale; }
+
+  /// Presents the batch the last Present staged. The frame's geometry is built
+  /// on the tick thread, which has no current GL context; the embedder calls
+  /// this on the render thread at the swap boundary, where one is current, so
+  /// the overlay lands in the back buffer the game is about to present. A seam
+  /// that draws inside Present has nothing staged and ignores it (the default).
+  virtual void FlushPending() {}
 };
 
 // Minimal column-major 4x4 matrix.

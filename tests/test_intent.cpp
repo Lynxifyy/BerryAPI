@@ -60,6 +60,8 @@ static void TestClassification() {
   CHECK(ClassifyIntent(IntentKind::Sound) == IntentClass::ClientSide);
   // The crystal advisor is read-only and client-side, not a world write.
   CHECK(ClassifyIntent(IntentKind::CrystalAdvise) == IntentClass::ClientSide);
+  // Input injection is a synthesised tap: client-side, not a world write.
+  CHECK(ClassifyIntent(IntentKind::UseInput) == IntentClass::ClientSide);
 
   // Every world write classifies as world-write.
   CHECK(ClassifyIntent(IntentKind::PlaceBlock) == IntentClass::WorldWrite);
@@ -92,6 +94,7 @@ static void TestGroups() {
   CHECK(IntentGroupOf(IntentKind::Zoom) == IntentGroup::Camera);
   CHECK(IntentGroupOf(IntentKind::Freelook) == IntentGroup::Camera);
   CHECK(IntentGroupOf(IntentKind::Keybind) == IntentGroup::Input);
+  CHECK(IntentGroupOf(IntentKind::UseInput) == IntentGroup::Input);
   CHECK(IntentGroupOf(IntentKind::Hud) == IntentGroup::Hud);
   CHECK(IntentGroupOf(IntentKind::Nametag) == IntentGroup::Hud);
   CHECK(IntentGroupOf(IntentKind::Cosmetic) == IntentGroup::Cosmetic);
@@ -433,6 +436,157 @@ static void TestIntentGatesZoom() {
   CHECK(api.zoomFactor() == 5.0f);
 }
 
+
+// --- Input injection (the macro path) ---------------------------------------
+
+static int g_injectCalls = 0;
+static std::string g_lastAction;
+static int g_injectVerdict = 1;
+
+static i32 StubInject(const char* action, i32 arg, void* user) {
+  (void)arg;
+  (void)user;
+  ++g_injectCalls;
+  g_lastAction = action != nullptr ? action : "";
+  return g_injectVerdict;
+}
+
+static void TestInjectionSeam() {
+  // No injector is a refusal, not a silent success.
+  CHECK(BERRY_SetInputInjector(nullptr, nullptr) == 0);
+  CHECK(!HasInputInjector());
+  CHECK(InjectInput("use_input", 0) == 0);
+
+  g_injectCalls = 0;
+  g_lastAction.clear();
+  CHECK(BERRY_SetInputInjector(StubInject, nullptr) == 1);
+  CHECK(HasInputInjector());
+  CHECK(InjectInput("use_input", 0) == 1);
+  CHECK(g_injectCalls == 1);
+  CHECK(g_lastAction == "use_input");
+
+  // The embedder's refusal is passed through unchanged.
+  g_injectVerdict = 0;
+  CHECK(InjectInput("use_input", 0) == 0);
+  g_injectVerdict = 1;
+
+  CHECK(BERRY_SetInputInjector(nullptr, nullptr) == 0);
+  CHECK(!HasInputInjector());
+}
+
+static void TestIntentRequestBinding() {
+  IntentValidator v;
+  ScriptApi::Services services;
+  services.intents = &v;
+  ScriptApi api(services);
+  ScriptBindings bindings;
+  api.InstallBindings(&bindings);
+  CHECK(bindings.Has("intent.request"));
+
+  ScriptValue out;
+  BERRY_SetInputInjector(StubInject, nullptr);
+  g_injectCalls = 0;
+
+  // The module carries the input grant, so an ungranted call is denied before
+  // any press is delivered.
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("use_input")}, {}, &out) ==
+        ScriptStatus::CapabilityDenied);
+  CHECK(g_injectCalls == 0);
+
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("use_input")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(out.Truthy());
+  CHECK(g_injectCalls == 1);
+
+  // Case is irrelevant to the name.
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("USE_INPUT")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(out.Truthy());
+
+  // Only use_input has an action behind it: the other client-side intents are
+  // declarations a module implements itself, so a request is refused.
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("zoom")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("hud")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+
+  // A world write is refused by classification, never injected.
+  const int before = g_injectCalls;
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("place_block")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("attack")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+  CHECK(g_injectCalls == before);
+
+  // An unnamed intent fails closed.
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("no_such_intent")}, {"input"},
+                    &out) == ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+
+  // A server profile that disables the input group refuses the press.
+  IntentValidator strict;
+  ServerPolicyProfile p;
+  p.name = "strict";
+  p.serverMatch = "*";
+  p.disabledGroups = IntentGroupMask(IntentGroup::Input);
+  strict.SetProfile(p);
+  ScriptApi::Services strictServices;
+  strictServices.intents = &strict;
+  ScriptApi strictApi(strictServices);
+  ScriptBindings strictBindings;
+  strictApi.InstallBindings(&strictBindings);
+  const int strictBefore = g_injectCalls;
+  CHECK(CallBinding(strictBindings, "intent.request", {ScriptValue::Str("use_input")}, {"input"},
+                    &out) == ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+  CHECK(g_injectCalls == strictBefore);
+
+  // No validator bound: an unknown policy must not read as "allowed".
+  ScriptApi::Services none;
+  ScriptApi bare(none);
+  ScriptBindings bareBindings;
+  bare.InstallBindings(&bareBindings);
+  CHECK(CallBinding(bareBindings, "intent.request", {ScriptValue::Str("use_input")}, {"input"},
+                    &out) == ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+
+  // No injector installed: the press cannot be delivered, so the request fails.
+  BERRY_SetInputInjector(nullptr, nullptr);
+  CHECK(CallBinding(bindings, "intent.request", {ScriptValue::Str("use_input")}, {"input"}, &out) ==
+        ScriptStatus::Ok);
+  CHECK(!out.Truthy());
+}
+
+static void TestInjectionBudget() {
+  IntentValidator v;
+  ScriptApi::Services services;
+  services.intents = &v;
+  ScriptApi api(services);
+  ScriptBindings bindings;
+  api.InstallBindings(&bindings);
+
+  BERRY_SetInputInjector(StubInject, nullptr);
+  g_injectCalls = 0;
+
+  ScriptValue out;
+  int granted = 0;
+  for (int i = 0; i < 40; ++i) {
+    CallBinding(bindings, "intent.request", {ScriptValue::Str("use_input")}, {"input"}, &out);
+    if (out.Truthy()) ++granted;
+  }
+  // The budget is a ceiling, not a guarantee: whatever the window, a burst of 40
+  // must be capped and the presses must stop reaching the injector with it.
+  CHECK(granted > 0);
+  CHECK(granted <= 32);
+  CHECK(g_injectCalls == granted);
+
+  BERRY_SetInputInjector(nullptr, nullptr);
+}
+
 int main() {
   TestClassification();
   TestNameRoundTrip();
@@ -445,6 +599,9 @@ int main() {
   TestSelectForServer();
   TestIntentBindings();
   TestIntentGatesZoom();
+  TestInjectionSeam();
+  TestIntentRequestBinding();
+  TestInjectionBudget();
   if (g_fail == 0) printf("test_intent: ALL OK\n");
   return g_fail;
 }

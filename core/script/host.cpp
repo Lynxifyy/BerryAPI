@@ -95,6 +95,8 @@ ScriptStatus ScriptHost::RunHook(const std::string& hook,
   }
 
   ++invocations_;
+  if (hook == ScriptHooks::OnTick()) ++ticks_;
+  else if (hook == ScriptHooks::OnFrame()) ++frames_;
   vm_->ResetInstructionCount();
   vm_->ClearInterrupt();
   ScriptError startErr;

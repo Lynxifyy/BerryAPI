@@ -435,8 +435,18 @@ class BackendSeam final : public RenderSeam {
                const Vec2& screenSize) override {
     (void)texts;   // text is rasterised by the backend's own glyph path
     if (!backend_) return;
+    // Stage only: this runs on the tick thread, which has no current GL
+    // context, so every GL call here would be a no-op. FlushPending draws it on
+    // the render thread at the swap boundary.
     BatchBuilder::Build(lines, rects, circles, &batch_);
-    backend_->PresentBatch(batch_, screenSize);
+    size_ = screenSize;
+    pending_ = true;
+  }
+
+  void FlushPending() override {
+    if (!backend_ || !pending_) return;
+    pending_ = false;
+    backend_->PresentBatch(batch_, size_);
   }
 
   void SetRenderScale(f32 scale) override {
@@ -446,6 +456,8 @@ class BackendSeam final : public RenderSeam {
  private:
   IRenderBackend* backend_ = nullptr;
   DrawBatch batch_;
+  Vec2 size_;
+  bool pending_ = false;
 };
 
 }  // namespace

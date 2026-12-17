@@ -1,6 +1,6 @@
 {
   "api_version": "1.1.0",
-  "binding_count": 495,
+  "binding_count": 506,
   "capabilities": [
     {
       "capability": "audio",
@@ -338,9 +338,19 @@
           "bindings": [
             "hud.create_label",
             "hud.create_panel",
+            "hud.set_size",
             "hud.attach",
             "hud.set_visible",
             "hud.tween",
+            "hud.set_text",
+            "hud.set_value",
+            "hud.set_color",
+            "hud.push_sample",
+            "hud.create_bar",
+            "hud.create_graph",
+            "hud.create_child",
+            "hud.remove",
+            "hud.measure_text",
             "hud.stats"
           ],
           "events": [],
@@ -422,6 +432,7 @@
         {
           "bindings": [
             "intent.allowed",
+            "intent.request",
             "intent.classify",
             "intent.server",
             "intent.profile",

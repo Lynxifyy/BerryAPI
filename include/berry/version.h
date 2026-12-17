@@ -32,7 +32,12 @@
 //     in berry/cosmetic_c.h under its own BERRY_COSMETIC_ABI_VERSION, and the
 //     world seam now reports BERRY_SEAM_ABI_VERSION (berry/seam.h) instead of
 //     this number, so a config-only growth no longer moves the seam's ABI.
-#define BERRY_ABI_VERSION 9
+// v10: the C surface grew the input-injection seam (BERRY_SetInputInjector) and
+//     the live script-host entries (BERRY_ScriptStatus / BERRY_ScriptReload), so
+//     a loader can drive the macro path and read the host state without linking
+//     the C++ ABI. No struct layout changed; BerryScriptStatusC carries its own
+//     size and abi_version and is validated at call time.
+#define BERRY_ABI_VERSION 10
 
 // Legacy internal SDK ABI identifier (kept for compatibility).
 #define BERRY_SDK_ABI 1

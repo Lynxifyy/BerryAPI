@@ -10,9 +10,26 @@
 #include "berry/module.h"
 #include "berry/voice_crypto.h"
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
+
+/// The live script-host state, filled by `BERRY_ScriptStatus`. `size` and
+/// `abi_version` are validated on entry, so a loader built against an older
+/// header is refused rather than written through. The strings are borrowed
+/// until the next `BERRY_ScriptStatus` call on the same thread.
+struct BerryScriptStatusC {
+  std::uint32_t size;
+  std::uint32_t abi_version;
+  std::int32_t loaded;
+  std::int32_t suspended;
+  const char* name;
+  const char* version;
+  const char* last_error;
+  std::uint64_t ticks;
+  std::uint64_t frames;
+};
 
 namespace Berry {
 
@@ -147,6 +164,15 @@ class BERRY_API Engine {
 
   u64 TicksPerSecond() const { return 20; }
 
+  // Script host status (the live state, not a promise) ---------------------
+  /// Fills `out` from the attached client. Returns false when no client is
+  /// attached, which the C entry reports as "no status".
+  bool ScriptStatus(BerryScriptStatusC* out);
+  /// Runs one pending reload check. True when the script changed.
+  bool ScriptReload();
+  /// Presents the overlay batch the last frame staged, at the swap boundary.
+  void PresentPending();
+
   EngineConfig& Config() { return cfg_; }
 
  private:
@@ -201,6 +227,16 @@ BERRY_API int BERRY_InjectWithConfig(const BerryConfigC* cfg);
 // frame hook of its own: the host calls these on the thread that already runs the game's tick and
 // render frame, so the modules and the script worker see the same cadence as the host.
 BERRY_API void BERRY_OnGameTick(std::int64_t tick);
+/// Fills the live script-host state. Returns 1 on success, 0 when the engine is
+/// not attached, the struct is too small, or its ABI does not match — so a
+/// caller can report "no host" instead of inventing one.
+BERRY_API int BERRY_ScriptStatus(BerryScriptStatusC* out);
+/// Runs one pending reload check. Returns 1 when the script changed.
+BERRY_API int BERRY_ScriptReload();
+/// Presents the overlay batch the last frame staged. Called on the render
+/// thread at the swap boundary; safe to call every present, and a no-op when
+/// nothing is staged.
+BERRY_API void BERRY_PresentPending();
 BERRY_API void BERRY_OnFrame();
 BERRY_API void BERRY_Detach();
 BERRY_API int BERRY_IsAttached();

@@ -337,6 +337,39 @@ void Engine::OnFrame() {
   ThreadModel::Instance().Leave();
 }
 
+bool Engine::ScriptStatus(BerryScriptStatusC* out) {
+  if (out == nullptr || client_ == nullptr) return false;
+  const BerryClient::ScriptStatusInfo s = client_->ScriptStatus();
+  // The strings are borrowed: the caller copies them before the next call on
+  // this thread, which is what the header promises.
+  thread_local std::string name;
+  thread_local std::string version;
+  thread_local std::string lastError;
+  name = s.name;
+  version = s.version;
+  lastError = s.lastError;
+  out->loaded = s.loaded ? 1 : 0;
+  out->suspended = s.suspended ? 1 : 0;
+  out->name = name.c_str();
+  out->version = version.c_str();
+  out->last_error = lastError.c_str();
+  out->ticks = s.ticks;
+  out->frames = s.frames;
+  return true;
+}
+
+bool Engine::ScriptReload() {
+  if (client_ == nullptr) return false;
+  return client_->ReloadScript();
+}
+
+void Engine::PresentPending() {
+  // Called once per present on the render thread, so it takes no lock: a
+  // detach that nulls the client mid-frame is already an embedder bug, and the
+  // overlay is not worth stalling the game's swap for.
+  if (client_ != nullptr) client_->FlushPending();
+}
+
 }  // namespace Berry
 
 //----------------------------------------------------------------------------
@@ -409,6 +442,38 @@ BERRY_API void BERRY_OnFrame() {
     Berry::Engine::Instance().OnFrame();
   } catch (...) {
     // A render fault must not unwind through the game's frame.
+  }
+}
+
+BERRY_API int BERRY_ScriptStatus(BerryScriptStatusC* out) {
+  try {
+    if (out == nullptr) return 0;
+    // Validate before writing: an older header (a smaller struct, or a
+    // different ABI) is refused rather than corrupted.
+    if (out->size < sizeof(BerryScriptStatusC)) return 0;
+    if (out->abi_version != BERRY_ABI_VERSION) return 0;
+    WaitForAutoAttach();
+    return Berry::Engine::Instance().ScriptStatus(out) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+BERRY_API int BERRY_ScriptReload() {
+  try {
+    WaitForAutoAttach();
+    std::lock_guard<std::mutex> lk(g_injectMutex);
+    return Berry::Engine::Instance().ScriptReload() ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+BERRY_API void BERRY_PresentPending() {
+  try {
+    Berry::Engine::Instance().PresentPending();
+  } catch (...) {
+    // A render fault must not unwind through the game's swap.
   }
 }
 

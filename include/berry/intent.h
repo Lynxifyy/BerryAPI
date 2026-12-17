@@ -70,6 +70,14 @@ enum class IntentKind : u32 {
   // server that bans the crystal-advisor feature can disable it wholesale.
   CrystalAdvise,
 
+  // Client-side input injection (the macro path). A synthesised press of an
+  // input a finger could produce — use/right-click today — delivered to the
+  // game through the same path a touch takes, so the game applies its own rules
+  // and timings. Classified client-side because a player can produce exactly
+  // this by tapping; the Input group gates it, the `input` capability is
+  // required, and the host rate limits it. World writes stay denied: this
+  // requests a press, not a block change.
+  UseInput,
   // World writes: denied by classification, always.
   PlaceBlock,
   BreakBlock,
@@ -243,4 +251,31 @@ class BERRY_API IntentValidator {
   std::string server_;
 };
 
+//----------------------------------------------------------------------------
+// Input injection seam
+//----------------------------------------------------------------------------
+/// Delivers one synthesised press to the game. `action` is the intent name
+/// ("use_input"); `arg` is reserved (a future slot index) and is 0 today.
+/// Returns 1 when the press was delivered, 0 when the embedder refused it.
+/// Called on the script worker, so an embedder must hand the press to the
+/// game's input path rather than touch game state directly.
+using InputInjectFn = i32 (*)(const char* action, i32 arg, void* user);
+/// Installs the embedder's injector (null clears it). Returns 1 when one is
+/// installed after the call. `intent.request` fails closed while none is
+/// installed, so a host that cannot inject reports the feature as unavailable
+/// instead of silently dropping presses.
+BERRY_API i32 SetInputInjector(InputInjectFn fn, void* user);
+/// True when an injector is installed. Diagnostics only.
+BERRY_API bool HasInputInjector();
+/// Delivers one press through the installed injector. Internal: the binding is
+/// the only caller, and it has already validated the intent, the policy and the
+/// rate budget by the time it gets here.
+BERRY_API i32 InjectInput(const char* action, i32 arg);
 }  // namespace Berry
+extern "C" {
+/// C entry point for the injection seam, so a loader that is not linked against
+/// the C++ ABI can install it. Same contract as Berry::SetInputInjector.
+typedef int32_t (*BerryInputInjectFn)(const char* action, int32_t arg, void* user);
+BERRY_API int32_t BERRY_SetInputInjector(BerryInputInjectFn fn, void* user);
+}  // extern "C"
+

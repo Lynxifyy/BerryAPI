@@ -910,6 +910,31 @@ void BerryClient::EndFrame() {
   if (renderer_) renderer_->EndFrame();
 }
 
+BerryClient::ScriptStatusInfo BerryClient::ScriptStatus() {
+  ScriptStatusInfo out;
+  if (!attached_ || !script_) return out;
+  ScriptHost* host = script_->host();
+  if (host == nullptr) return out;
+  out.loaded = host->loaded();
+  out.suspended = host->suspended();
+  out.name = script_->manifest().name;
+  out.version = script_->manifest().version;
+  if (host->state() == ScriptHostState::Faulted) {
+    out.lastError = host->lastError().message;
+  } else if (!out.loaded) {
+    // Configured but never loaded: the reason is the load failure, not a fault.
+    out.lastError = lastScriptError_;
+  }
+  out.ticks = host->Ticks();
+  out.frames = host->Frames();
+  return out;
+}
+
+void BerryClient::FlushPending() {
+  if (!attached_) return;
+  if (renderer_) renderer_->FlushPending();
+}
+
 bool BerryClient::ReloadScript() {
   if (!script_) return false;
   const ReloadResult r = script_->Reload(false);

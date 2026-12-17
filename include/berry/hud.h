@@ -146,6 +146,7 @@ struct BERRY_API HudStats {
   u64 widgetsDrawn = 0;
   u64 widgetsCulled = 0;      // widgets skipped because they were off-screen
   u64 primitives = 0;
+  u64 textTruncated = 0;      // labels cut to fit their box this frame
 };
 
 /// Retained-mode HUD. Owns the widget tree and its animation state.
@@ -184,6 +185,13 @@ class BERRY_API Hud {
   //--- theme ---------------------------------------------------------------
   void SetTheme(const HudTheme& theme) { theme_ = theme; }
   const HudTheme& theme() const { return theme_; }
+
+  /// The advance width of `text` in pixels at `scale`. There is no font atlas
+  /// on this path, so this is the same per-character cell the label draw uses:
+  /// a panel sized from it fits the label exactly, which is the point.
+  f32 MeasureText(const std::string& text, f32 scale) const {
+    return (f32)text.size() * theme_.charWidth * scale;
+  }
 
   //--- frame ---------------------------------------------------------------
   /// Advances every tween by dtMs.

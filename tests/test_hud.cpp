@@ -138,6 +138,40 @@ static void TestHudLayoutAndDraw() {
                  hud.theme().charWidth * hud.theme().scale));
 }
 
+// A label in an explicit box is cut to fit and the cut is counted; a label
+// that fits is drawn whole. The measurement the script sees is the same cell
+// the draw uses, so a panel sized from it fits the label exactly.
+static void TestHudLabelTruncation() {
+  Berry::Test::CaptureRenderSeam seam;
+  Renderer r;
+  r.Attach(&seam);
+  const Vec2 screen(800, 600);
+  Hud theme_source;
+  const f32 cell = theme_source.theme().charWidth * theme_source.theme().scale;
+
+  Hud hud;
+  WidgetId label = hud.Create(WidgetKind::Label, "0123456789", Anchor::TopLeft);
+  hud.SetSize(label, Vec2(4.0f * cell, 0.0f));
+
+  r.BeginFrame(screen);
+  hud.Present(r, screen);
+  r.EndFrame();
+  CHECK(hud.stats().textTruncated == 1);
+  CHECK(seam.texts == 1);
+  CHECK(seam.textContents.size() == 1 && seam.textContents[0] == "01..");
+
+  // Fits: no truncation, the text is drawn whole.
+  hud.SetSize(label, Vec2(1000.0f, 0.0f));
+  r.BeginFrame(screen);
+  hud.Present(r, screen);
+  r.EndFrame();
+  CHECK(hud.stats().textTruncated == 0);
+  CHECK(seam.textContents.size() == 1 && seam.textContents[0] == "0123456789");
+
+  CHECK(Near(hud.MeasureText("abc", 1.0f), 3.0f * hud.theme().charWidth));
+  CHECK(Near(hud.MeasureText("abc", 2.0f), 6.0f * hud.theme().charWidth));
+}
+
 static void TestHudAnchors() {
   Hud hud;
   const Vec2 screen(1000, 500);
@@ -556,6 +590,7 @@ int main() {
   TestTween();
   TestHudTree();
   TestHudLayoutAndDraw();
+  TestHudLabelTruncation();
   TestHudAnchors();
   TestHudOffScreenCull();
   TestHudGraphSamples();

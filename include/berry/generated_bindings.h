@@ -211,9 +211,19 @@ inline const BindingSpec* BindingSpecs() {
       {"json_rpc.call", CapKind::Network, 4, "JsonRpc", nullptr, nullptr, nullptr},
       {"hud.create_label", CapKind::Hud, 1, "Hud", nullptr, nullptr, nullptr},
       {"hud.create_panel", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.set_size", CapKind::Hud, 3, "Hud", nullptr, nullptr, nullptr},
       {"hud.attach", CapKind::Hud, 1, "Hud", nullptr, nullptr, nullptr},
       {"hud.set_visible", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
       {"hud.tween", CapKind::Hud, 4, "Hud", nullptr, nullptr, nullptr},
+      {"hud.set_text", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.set_value", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.set_color", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.push_sample", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.create_bar", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.create_graph", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
+      {"hud.create_child", CapKind::Hud, 3, "Hud", nullptr, nullptr, nullptr},
+      {"hud.remove", CapKind::Hud, 1, "Hud", nullptr, nullptr, nullptr},
+      {"hud.measure_text", CapKind::Hud, 2, "Hud", nullptr, nullptr, nullptr},
       {"hud.stats", CapKind::Hud, 0, "Hud", nullptr, nullptr, nullptr},
       {"ui.begin_frame", CapKind::Hud, 0, "Ui", nullptr, nullptr, nullptr},
       {"ui.end_frame", CapKind::Hud, 0, "Ui", nullptr, nullptr, nullptr},
@@ -302,6 +312,7 @@ inline const BindingSpec* BindingSpecs() {
       {"events.emit", CapKind::Events, 2, "Events", nullptr, nullptr, nullptr},
       {"events.channels", CapKind::Events, 0, "Events", nullptr, nullptr, nullptr},
       {"intent.allowed", CapKind::Input, 1, "Intent", nullptr, nullptr, nullptr},
+      {"intent.request", CapKind::Input, 1, "Intent", nullptr, nullptr, nullptr},
       {"intent.classify", CapKind::Input, 1, "Intent", nullptr, nullptr, nullptr},
       {"intent.server", CapKind::Input, 0, "Intent", nullptr, nullptr, nullptr},
       {"intent.profile", CapKind::Input, 0, "Intent", nullptr, nullptr, nullptr},
@@ -538,7 +549,7 @@ inline const BindingSpec* BindingSpecs() {
   return kSpecs;
 }
 
-inline size_t BindingSpecCount() { return 495; }
+inline size_t BindingSpecCount() { return 506; }
 
 /// Returns the spec for `name`, or nullptr when it is not part of
 /// the generated API surface.
@@ -817,9 +828,19 @@ inline const char* const kJsonRpcNames[] = {
 inline const char* const kHudNames[] = {
     "hud.create_label",
     "hud.create_panel",
+    "hud.set_size",
     "hud.attach",
     "hud.set_visible",
     "hud.tween",
+    "hud.set_text",
+    "hud.set_value",
+    "hud.set_color",
+    "hud.push_sample",
+    "hud.create_bar",
+    "hud.create_graph",
+    "hud.create_child",
+    "hud.remove",
+    "hud.measure_text",
     "hud.stats",
 };
 inline const char* const kUiNames[] = {
@@ -922,6 +943,7 @@ inline const char* const kEventsNames[] = {
 };
 inline const char* const kIntentNames[] = {
     "intent.allowed",
+    "intent.request",
     "intent.classify",
     "intent.server",
     "intent.profile",
@@ -1198,14 +1220,14 @@ inline const ModuleBindings* ModuleBindingTable() {
       {"Network", kNetworkNames, 2},
       {"Ws", kWsNames, 10},
       {"JsonRpc", kJsonRpcNames, 1},
-      {"Hud", kHudNames, 6},
+      {"Hud", kHudNames, 16},
       {"Ui", kUiNames, 29},
       {"Perf", kPerfNames, 12},
       {"Input", kInputNames, 3},
       {"Cosmetic", kCosmeticNames, 14},
       {"Animator", kAnimatorNames, 22},
       {"Events", kEventsNames, 6},
-      {"Intent", kIntentNames, 6},
+      {"Intent", kIntentNames, 7},
       {"Shader", kShaderNames, 10},
       {"Package", kPackageNames, 6},
       {"Record", kRecordNames, 14},

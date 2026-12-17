@@ -432,11 +432,23 @@ void Hud::DrawWidget(const Widget& w, Renderer& r) {
       (u8)std::clamp(alpha * 170.0f, 0.0f, 255.0f));
 
   switch (w.kind) {
-    case WidgetKind::Label:
-      r.DrawText(pos, w.text.c_str(), color, theme_.scale);
+    case WidgetKind::Label: {
+      // A label in an explicit box is cut to fit it, and the cut is counted:
+      // silently overflowing a panel hides the bug the size was meant to fix.
+      std::string text = w.text;
+      const f32 charW = theme_.charWidth * theme_.scale;
+      if (size.x > 0.0f && charW > 0.0f) {
+        const size_t fit = (size_t)(size.x / charW);
+        if (fit < text.size()) {
+          text = fit > 2 ? text.substr(0, fit - 2) + ".." : std::string();
+          ++stats_.textTruncated;
+        }
+      }
+      r.DrawText(pos, text.c_str(), color, theme_.scale);
       ++stats_.widgetsDrawn;
       ++stats_.primitives;
       break;
+    }
 
     case WidgetKind::Bar: {
       Rect2D frame;
@@ -525,6 +537,7 @@ void Hud::Present(Renderer& r, const Vec2& screen) {
   stats_.widgetsDrawn = 0;
   stats_.widgetsCulled = 0;
   stats_.primitives = 0;
+  stats_.textTruncated = 0;
 
   // Layout only the roots whose geometry changed; a dirty subtree re-lays out
   // from its root. Undisturbed widgets keep last frame's resolved geometry.

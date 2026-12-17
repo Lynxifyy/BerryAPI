@@ -27,6 +27,7 @@ const IntentRow kIntents[] = {
     {IntentKind::Fov, "fov", IntentGroup::Camera, IntentClass::ClientSide},
     {IntentKind::Perspective, "perspective", IntentGroup::Camera, IntentClass::ClientSide},
     {IntentKind::Keybind, "keybind", IntentGroup::Input, IntentClass::ClientSide},
+    {IntentKind::UseInput, "use_input", IntentGroup::Input, IntentClass::ClientSide},
     // Client-side presentation.
     {IntentKind::Hud, "hud", IntentGroup::Hud, IntentClass::ClientSide},
     {IntentKind::Nametag, "nametag", IntentGroup::Hud, IntentClass::ClientSide},
@@ -97,6 +98,40 @@ ServerPolicyProfile DefaultProfile() {
 //----------------------------------------------------------------------------
 // Intent table accessors
 //----------------------------------------------------------------------------
+
+namespace {
+
+std::mutex g_injectMutex;
+InputInjectFn g_injectFn = nullptr;
+void* g_injectUser = nullptr;
+
+}  // namespace
+
+i32 SetInputInjector(InputInjectFn fn, void* user) {
+  std::lock_guard<std::mutex> lk(g_injectMutex);
+  g_injectFn = fn;
+  g_injectUser = user;
+  return fn != nullptr ? 1 : 0;
+}
+
+bool HasInputInjector() {
+  std::lock_guard<std::mutex> lk(g_injectMutex);
+  return g_injectFn != nullptr;
+}
+
+i32 InjectInput(const char* action, i32 arg) {
+  InputInjectFn fn;
+  void* user;
+  {
+    std::lock_guard<std::mutex> lk(g_injectMutex);
+    fn = g_injectFn;
+    user = g_injectUser;
+  }
+  // No injector is a refusal, not a silent success: the caller reports the
+  // feature as unavailable instead of pretending the press landed.
+  if (fn == nullptr) return 0;
+  return fn(action, arg, user);
+}
 
 const char* IntentKindName(IntentKind k) {
   const IntentRow* r = RowFor(k);
@@ -342,3 +377,7 @@ u32 IntentValidator::disabledGroups() const {
 }
 
 }  // namespace Berry
+
+extern "C" int32_t BERRY_SetInputInjector(BerryInputInjectFn fn, void* user) {
+  return Berry::SetInputInjector(fn, user);
+}

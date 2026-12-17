@@ -629,6 +629,10 @@ class BerryClient:
     def hud_create_panel(self, x, y):
         return self._call("hud.create_panel", x, y)
 
+    def hud_set_size(self, widget, width, height):
+        """Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame."""
+        return self._call("hud.set_size", widget, width, height)
+
     def hud_attach(self, widget):
         return self._call("hud.attach", widget)
 
@@ -638,8 +642,42 @@ class BerryClient:
     def hud_tween(self, widget, prop, to, ms):
         return self._call("hud.tween", widget, prop, to, ms)
 
+    def hud_set_text(self, widget, text):
+        """Replaces a label's text. The change is applied on the render thread and dirties the layout only when the new text measures differently."""
+        return self._call("hud.set_text", widget, text)
+
+    def hud_set_value(self, widget, value):
+        """Sets a Bar's value, clamped to the widget's [minValue, maxValue] mapping. Use `tween` for an animated change."""
+        return self._call("hud.set_value", widget, value)
+
+    def hud_set_color(self, widget, role):
+        """Retints a widget with a theme role: text, muted, accent, background, good, warn or bad. An unknown role is an error, not a silent no-op."""
+        return self._call("hud.set_color", widget, role)
+
+    def hud_push_sample(self, widget, sample):
+        """Pushes one sample onto a Graph's history, dropping the oldest past the widget's capacity."""
+        return self._call("hud.push_sample", widget, sample)
+
+    def hud_create_bar(self, x, y):
+        return self._call("hud.create_bar", x, y)
+
+    def hud_create_graph(self, x, y):
+        return self._call("hud.create_graph", x, y)
+
+    def hud_create_child(self, parent, kind, text):
+        """Creates a child of `parent` that the parent lays out in its own flow. `kind` is label, bar, graph, row, column or panel; an unknown kind is an error."""
+        return self._call("hud.create_child", parent, kind, text)
+
+    def hud_remove(self, widget):
+        """Removes a widget and its subtree from the tree."""
+        return self._call("hud.remove", widget)
+
+    def hud_measure_text(self, text, scale):
+        """The advance width of `text` in pixels at `scale`. There is no font atlas on this path, so the width is the same per-character cell the label draw uses — a panel sized from it fits the label exactly, though it is not glyph-exact. Both arguments are required: the binding gate enforces the declared arity."""
+        return self._call("hud.measure_text", text, scale)
+
     def hud_stats(self):
-        """The HUD's frame counters as {frames, layout_passes, widgets_drawn, widgets_culled, primitives}. `widgets_culled` counts widgets skipped because they were off-screen or hidden; `layout_passes` counts the subtrees re-laid-out this frame (the retained tree re-lays out only what was dirtied)."""
+        """The HUD's frame counters as {frames, layout_passes, widgets_drawn, widgets_culled, primitives, text_truncated}. `widgets_culled` counts widgets skipped because they were off-screen or hidden; `text_truncated` counts labels cut to fit an explicit box this frame; `layout_passes` counts the subtrees re-laid-out this frame (the retained tree re-lays out only what was dirtied)."""
         return self._call("hud.stats")
 
     # --- Ui (capability: hud) ---
@@ -979,6 +1017,10 @@ class BerryClient:
     def intent_allowed(self, name):
         """Intent layer. A script does not mutate the world; it requests an intent and a policy layer validates it. Client-side intents (zoom, freelook, fov, perspective, keybind, hud, nametag, cosmetic, sound, crystal_advise) are what normal player input could do or what stays on this screen. World writes are denied. A server policy profile can disable whole groups on servers that ban client mods. This module is the read side: query what is allowed here. It carries the input grant, the capability the client-side intent groups share."""
         return self._call("intent.allowed", name)
+
+    def intent_request(self, name):
+        """The write side of the intent layer, and the only one: a synthesised press. Only `use_input` has an action behind it; every other name is refused, as are a world write, a group the server profile disabled, a host with no injector installed, and a script past its budget of 32 presses per second. True only when the press was delivered."""
+        return self._call("intent.request", name)
 
     def intent_classify(self, name):
         return self._call("intent.classify", name)

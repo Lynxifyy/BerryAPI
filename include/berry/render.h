@@ -45,7 +45,10 @@ class BERRY_API Renderer {
 
   // Immediate-mode gear
   void BeginFrame(const Vec2& screenSize);
-  void EndFrame();  // presents batch via seam, clears it
+  void EndFrame();  // stages the batch via the seam, clears it
+  /// Presents the staged batch on the render thread at the swap boundary. A
+  /// no-op when no frame staged one, so a caller may fire it every present.
+  void FlushPending();
   void Clear();
 
   // Draw commands (valid between BeginFrame/EndFrame)

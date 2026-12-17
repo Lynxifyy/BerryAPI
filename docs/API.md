@@ -285,10 +285,20 @@ Capability: `hud`.
 | --- | --- | --- |
 | `hud.create_label(text: string) -> Widget` | `hud` | Retained-mode HUD widget tree. |
 | `hud.create_panel(x: number, y: number) -> Widget` | `hud` | - |
+| `hud.set_size(widget: Widget, width: number, height: number) -> nil` | `hud` | Resizes a panel's content box. The panel's background and its children lay out against the new size on the next frame. |
 | `hud.attach(widget: Widget) -> nil` | `hud` | - |
 | `hud.set_visible(widget: Widget, visible: bool) -> nil` | `hud` | - |
 | `hud.tween(widget: Widget, prop: string, to: number, ms: number) -> nil` | `hud` | - |
-| `hud.stats() -> Table` | `hud` | The HUD's frame counters as {frames, layout_passes, widgets_drawn, widgets_culled, primitives}. `widgets_culled` counts widgets skipped because they were off-screen or hidden; `layout_passes` counts the subtrees re-laid-out this frame (the retained tree re-lays out only what was dirtied). |
+| `hud.set_text(widget: Widget, text: string) -> nil` | `hud` | Replaces a label's text. The change is applied on the render thread and dirties the layout only when the new text measures differently. |
+| `hud.set_value(widget: Widget, value: number) -> nil` | `hud` | Sets a Bar's value, clamped to the widget's [minValue, maxValue] mapping. Use `tween` for an animated change. |
+| `hud.set_color(widget: Widget, role: string) -> nil` | `hud` | Retints a widget with a theme role: text, muted, accent, background, good, warn or bad. An unknown role is an error, not a silent no-op. |
+| `hud.push_sample(widget: Widget, sample: number) -> nil` | `hud` | Pushes one sample onto a Graph's history, dropping the oldest past the widget's capacity. |
+| `hud.create_bar(x: number, y: number) -> Widget` | `hud` | - |
+| `hud.create_graph(x: number, y: number) -> Widget` | `hud` | - |
+| `hud.create_child(parent: Widget, kind: string, text: string) -> Widget` | `hud` | Creates a child of `parent` that the parent lays out in its own flow. `kind` is label, bar, graph, row, column or panel; an unknown kind is an error. |
+| `hud.remove(widget: Widget) -> nil` | `hud` | Removes a widget and its subtree from the tree. |
+| `hud.measure_text(text: string, scale: number) -> number` | `hud` | The advance width of `text` in pixels at `scale`. There is no font atlas on this path, so the width is the same per-character cell the label draw uses — a panel sized from it fits the label exactly, though it is not glyph-exact. Both arguments are required: the binding gate enforces the declared arity. |
+| `hud.stats() -> Table` | `hud` | The HUD's frame counters as {frames, layout_passes, widgets_drawn, widgets_culled, primitives, text_truncated}. `widgets_culled` counts widgets skipped because they were off-screen or hidden; `text_truncated` counts labels cut to fit an explicit box this frame; `layout_passes` counts the subtrees re-laid-out this frame (the retained tree re-lays out only what was dirtied). |
 
 ## Ui
 
@@ -443,6 +453,7 @@ Capability: `input`.
 | Function | Capability | Description |
 | --- | --- | --- |
 | `intent.allowed(name: string) -> bool` | `input` | Intent layer. A script does not mutate the world; it requests an intent and a policy layer validates it. Client-side intents (zoom, freelook, fov, perspective, keybind, hud, nametag, cosmetic, sound, crystal_advise) are what normal player input could do or what stays on this screen. World writes are denied. A server policy profile can disable whole groups on servers that ban client mods. This module is the read side: query what is allowed here. It carries the input grant, the capability the client-side intent groups share. |
+| `intent.request(name: string) -> bool` | `input` | The write side of the intent layer, and the only one: a synthesised press. Only `use_input` has an action behind it; every other name is refused, as are a world write, a group the server profile disabled, a host with no injector installed, and a script past its budget of 32 presses per second. True only when the press was delivered. |
 | `intent.classify(name: string) -> string` | `input` | - |
 | `intent.server() -> string` | `input` | - |
 | `intent.profile() -> string` | `input` | - |
