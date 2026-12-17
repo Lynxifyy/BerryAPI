@@ -32,12 +32,16 @@
 //     in berry/cosmetic_c.h under its own BERRY_COSMETIC_ABI_VERSION, and the
 //     world seam now reports BERRY_SEAM_ABI_VERSION (berry/seam.h) instead of
 //     this number, so a config-only growth no longer moves the seam's ABI.
-// v10: the C surface grew the input-injection seam (BERRY_SetInputInjector) and
-//     the live script-host entries (BERRY_ScriptStatus / BERRY_ScriptReload), so
-//     a loader can drive the macro path and read the host state without linking
-//     the C++ ABI. No struct layout changed; BerryScriptStatusC carries its own
-//     size and abi_version and is validated at call time.
-#define BERRY_ABI_VERSION 10
+// Additive, so still v9: the C surface grew the input-injection seam
+// (BERRY_SetInputInjector) and the live script-host entries (BERRY_ScriptStatus /
+// BERRY_ScriptReload / BERRY_PresentPending), plus RenderSeam::FlushPending in
+// the C++ surface. No existing struct layout changed and every new entry is
+// optional: an embedder resolves them by name and keeps working without them,
+// while BerryScriptStatusC carries its own size and abi_version so a caller
+// built against another header is refused at call time rather than misread.
+// A bump here would break every embedder whose config ABI is pinned, for an
+// addition none of them are required to use.
+#define BERRY_ABI_VERSION 9
 
 // Legacy internal SDK ABI identifier (kept for compatibility).
 #define BERRY_SDK_ABI 1
