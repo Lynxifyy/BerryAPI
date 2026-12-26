@@ -270,6 +270,7 @@ TEST_SRC := \
   tests/test_api_bindings.cpp \
   tests/test_cosmetic.cpp \
   tests/test_cosmetic_assets.cpp \
+  tests/test_cosmetic_binary.cpp \
   tests/test_cosmetic_c.cpp \
   tests/test_cosmetic_device.cpp \
   tests/test_client_lan.cpp \

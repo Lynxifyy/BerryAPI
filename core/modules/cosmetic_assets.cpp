@@ -1,10 +1,12 @@
 // Cosmetic asset data: mesh and texture loader. See include/berry/cosmetic_assets.h.
 #include "berry/cosmetic_assets.h"
+#include "berry/inflate.h"
 #include "berry/logger.h"
 #include "../script/json_min.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <set>
 
@@ -26,10 +28,25 @@ const char* AssetLoadErrorName(AssetLoadError e) {
     case AssetLoadError::MissingName: return "asset has no name";
     case AssetLoadError::BadMesh: return "invalid mesh";
     case AssetLoadError::BadTexture: return "invalid texture";
+    case AssetLoadError::BadBinary: return "invalid .caramelcos binary";
     case AssetLoadError::TooLarge: return "asset too large";
     case AssetLoadError::StoreFull: return "asset store full";
   }
   return "unknown";
+}
+
+u32 CosmeticNameHash(const char* name, size_t length) {
+  u32 h = 0x811c9dc5u;
+  if (!name) return h;
+  for (size_t i = 0; i < length; ++i) {
+    h ^= (u32)(u8)name[i];
+    h *= 0x01000193u;
+  }
+  return h;
+}
+
+u32 CosmeticNameHash(const std::string& name) {
+  return CosmeticNameHash(name.data(), name.size());
 }
 
 namespace {
@@ -150,6 +167,195 @@ bool EndsWith(const std::string& s, const std::string& suffix) {
          s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+//----------------------------------------------------------------------------
+// `.caramelcos` (`CMCS`) decoding
+//----------------------------------------------------------------------------
+//
+// The layout is mirrored byte-for-byte by CaramelClient's `stage-core`
+// (`cosmetics/cmesh_codec.rs`) and emitted by `cos-pack`. See
+// `docs/COSMETIC_BINARY_FORMAT.md` for the offset table; every read below goes
+// through BinReader, which marks the stream bad on the first short read, so a
+// truncated blob is refused rather than reading the bytes after the buffer.
+
+struct BinReader {
+  const u8* data = nullptr;
+  size_t size = 0;
+  size_t pos = 0;
+  bool bad = false;
+
+  bool Need(size_t n) {
+    if (bad || n > size || pos > size - n) {
+      bad = true;
+      return false;
+    }
+    return true;
+  }
+  const u8* Take(size_t n) {
+    if (!Need(n)) return nullptr;
+    const u8* p = data + pos;
+    pos += n;
+    return p;
+  }
+  u8 U8() { const u8* p = Take(1); return p ? p[0] : 0; }
+  u16 U16() {
+    const u8* p = Take(2);
+    return p ? (u16)((u16)p[0] | ((u16)p[1] << 8)) : 0;
+  }
+  i16 I16() { return (i16)U16(); }
+  u32 U32() {
+    const u8* p = Take(4);
+    if (!p) return 0;
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+  }
+  bool F32(f32* out) {
+    const u32 bits = U32();
+    if (bad) return false;
+    f32 v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    if (!std::isfinite(v)) {
+      bad = true;
+      return false;
+    }
+    *out = v;
+    return true;
+  }
+  void Skip(size_t n) { Take(n); }
+};
+
+constexpr size_t kCmcsHeaderBytes = 32;
+constexpr size_t kCmcsBoneBytes = 30;
+constexpr size_t kCmcsVertexBytes = 36;
+constexpr size_t kCmcsMaterialBytes = 8;
+constexpr size_t kCmcsKeyBytes = 20;
+
+u32 ReadBe32(const u8* p) {
+  return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
+}
+
+u8 Paeth(u8 a, u8 b, u8 c) {
+  const int p = (int)a + (int)b - (int)c;
+  const int pa = std::abs(p - (int)a);
+  const int pb = std::abs(p - (int)b);
+  const int pc = std::abs(p - (int)c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/// Decodes a non-interlaced 8-bit PNG into RGBA8. Supports colour types 0
+/// (grey), 2 (RGB), 4 (grey+alpha) and 6 (RGBA), which covers what Blockbench
+/// exports. Palette and 16-bit images are refused rather than guessed.
+bool DecodePngRgba8(const u8* png, size_t len, std::vector<u8>* out, u32* outW,
+                    u32* outH, std::string* detail) {
+  auto fail = [&](const char* why) {
+    if (detail) *detail = why;
+    return false;
+  };
+  static const u8 kSig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+  if (!png || len < 8 || std::memcmp(png, kSig, 8) != 0) {
+    return fail("texture is not a PNG");
+  }
+  size_t pos = 8;
+  bool haveHeader = false;
+  u32 width = 0, height = 0;
+  u8 bitDepth = 0, colorType = 0, compression = 0, filterMethod = 0, interlace = 0;
+  std::string idat;
+  while (pos + 8 <= len) {
+    const u32 chunkLen = ReadBe32(png + pos);
+    pos += 4;
+    if (chunkLen > len || pos + 4 > len || pos + 4 + (size_t)chunkLen + 4 > len) {
+      return fail("truncated PNG chunk");
+    }
+    const char* type = (const char*)(png + pos);
+    pos += 4;
+    const u8* chunk = png + pos;
+    if (std::memcmp(type, "IHDR", 4) == 0) {
+      if (chunkLen != 13) return fail("bad PNG header");
+      width = ReadBe32(chunk);
+      height = ReadBe32(chunk + 4);
+      bitDepth = chunk[8];
+      colorType = chunk[9];
+      compression = chunk[10];
+      filterMethod = chunk[11];
+      interlace = chunk[12];
+      haveHeader = true;
+    } else if (std::memcmp(type, "IDAT", 4) == 0) {
+      idat.append((const char*)chunk, chunkLen);
+    } else if (std::memcmp(type, "IEND", 4) == 0) {
+      pos += (size_t)chunkLen + 4;
+      break;
+    }
+    pos += (size_t)chunkLen + 4;   // skip the chunk CRC
+  }
+  if (!haveHeader) return fail("PNG has no IHDR");
+  if (width == 0 || height == 0) return fail("PNG has zero size");
+  if (width > CosmeticAssetStore::kMaxTextureDim ||
+      height > CosmeticAssetStore::kMaxTextureDim) {
+    return fail("PNG dimensions over the cap");
+  }
+  if (bitDepth != 8 || compression != 0 || filterMethod != 0 || interlace != 0) {
+    return fail("unsupported PNG (need 8-bit, non-interlaced)");
+  }
+  u32 channels = 0;
+  switch (colorType) {
+    case 0: channels = 1; break;   // grey
+    case 2: channels = 3; break;   // RGB
+    case 4: channels = 2; break;   // grey + alpha
+    case 6: channels = 4; break;   // RGBA
+    default: return fail("unsupported PNG colour type");
+  }
+  if (idat.empty()) return fail("PNG has no image data");
+  const size_t stride = (size_t)width * channels;
+  const size_t expected = (stride + 1) * height;
+  std::string raw;
+  if (!InflateAuto((const u8*)idat.data(), idat.size(), &raw, expected)) {
+    return fail("PNG image data does not inflate");
+  }
+  if (raw.size() != expected) return fail("PNG image data is the wrong size");
+
+  std::vector<u8> pixels(stride * height);
+  const size_t bpp = channels;
+  for (u32 y = 0; y < height; ++y) {
+    const u8 filterType = (u8)raw[y * (stride + 1)];
+    const u8* src = (const u8*)raw.data() + y * (stride + 1) + 1;
+    u8* dst = pixels.data() + (size_t)y * stride;
+    const u8* prev = y > 0 ? pixels.data() + (size_t)(y - 1) * stride : nullptr;
+    for (size_t x = 0; x < stride; ++x) {
+      const u8 a = x >= bpp ? dst[x - bpp] : 0;
+      const u8 b = prev ? prev[x] : 0;
+      const u8 c = (prev && x >= bpp) ? prev[x - bpp] : 0;
+      u8 v = src[x];
+      switch (filterType) {
+        case 0: break;
+        case 1: v = (u8)(v + a); break;
+        case 2: v = (u8)(v + b); break;
+        case 3: v = (u8)(v + ((int)a + (int)b) / 2); break;
+        case 4: v = (u8)(v + Paeth(a, b, c)); break;
+        default: return fail("bad PNG filter type");
+      }
+      dst[x] = v;
+    }
+  }
+
+  out->resize((size_t)width * height * 4u);
+  for (size_t i = 0, n = (size_t)width * height; i < n; ++i) {
+    const u8* px = pixels.data() + i * channels;
+    u8 r = 255, g = 255, b = 255, a = 255;
+    switch (colorType) {
+      case 0: r = g = b = px[0]; break;
+      case 2: r = px[0]; g = px[1]; b = px[2]; break;
+      case 4: r = g = b = px[0]; a = px[1]; break;
+      case 6: r = px[0]; g = px[1]; b = px[2]; a = px[3]; break;
+    }
+    u8* o = out->data() + i * 4u;
+    o[0] = r; o[1] = g; o[2] = b; o[3] = a;
+  }
+  *outW = width;
+  *outH = height;
+  if (detail) detail->clear();
+  return true;
+}
+
 }  // namespace
 
 //----------------------------------------------------------------------------
@@ -240,6 +446,7 @@ namespace {
 MeshData MakePlane(f32 w, f32 h, u32 nx, u32 ny) {
   MeshData m;
   m.name = "builtin.plane";
+  m.materialFlags = kMaterialDoubleSided;   // wings / billboards read both sides
   m.vertices.reserve((size_t)(nx + 1) * (ny + 1));
   for (u32 y = 0; y <= ny; ++y) {
     for (u32 x = 0; x <= nx; ++x) {
@@ -271,6 +478,7 @@ MeshData MakePlane(f32 w, f32 h, u32 nx, u32 ny) {
 MeshData MakeBox(f32 sx, f32 sy, f32 sz) {
   MeshData m;
   m.name = "builtin.box";
+  m.materialFlags = kMaterialDoubleSided;   // keep the old unculled visibility
   const f32 hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
   struct Face { Vec3 n; Vec3 c[4]; };
   const Face faces[6] = {
@@ -302,6 +510,82 @@ MeshData MakeBox(f32 sx, f32 sy, f32 sz) {
   return m;
 }
 
+// The official 64x32 cape sheet, in top-left pixel coordinates. These are the
+// same rectangles as CaramelClient's CapeAtlas.java. The panel a viewer sees
+// from behind is the x=12..21 one, not x=1..11: see
+// docs/COSMETIC_BINARY_FORMAT.md for the unwrap reasoning.
+struct CapeUvRect { u16 x, y, w, h; };
+constexpr CapeUvRect kCapeOuter{12, 1, 10, 16};
+constexpr CapeUvRect kCapeInner{1, 1, 10, 16};
+constexpr CapeUvRect kCapeLeft{0, 1, 1, 16};
+constexpr CapeUvRect kCapeRight{11, 1, 1, 16};
+constexpr CapeUvRect kCapeTop{1, 0, 10, 1};
+constexpr CapeUvRect kCapeBottom{11, 0, 10, 1};
+constexpr f32 kCapeSheetW = 64.0f;
+constexpr f32 kCapeSheetH = 32.0f;
+
+/// A rigid `10x16x1`-pixel cape slab in block units: the top edge sits at y=0
+/// (the shoulder hinge) and the hem one block below, so the bone transform is
+/// the hinge. All six faces are UV-mapped from the official 64x32 unwrap, with
+/// the real 1px edge strips on the sides/top/bottom, so an authored sheet wraps
+/// the silhouette instead of sampling one tint. Double-sided: a slab this thin
+/// is seen from both sides.
+MeshData MakeCape(f32 w, f32 h, f32 t) {
+  MeshData m;
+  m.name = "builtin.cape";
+  m.materialFlags = kMaterialDoubleSided;
+  const f32 hx = w * 0.5f, hz = t * 0.5f;
+  const f32 top = 0.0f, bot = -h;
+
+  auto addFace = [&](Vec3 n, Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3, CapeUvRect rect) {
+    const f32 u0 = (f32)rect.x / kCapeSheetW;
+    const f32 v0 = (f32)rect.y / kCapeSheetH;
+    const f32 u1 = (f32)(rect.x + rect.w) / kCapeSheetW;
+    const f32 v1 = (f32)(rect.y + rect.h) / kCapeSheetH;
+    const Vec3 pos[4] = {p0, p1, p2, p3};
+    const Vec2 uv[4] = {Vec2(u0, v0), Vec2(u1, v0), Vec2(u1, v1), Vec2(u0, v1)};
+    const u32 base = (u32)m.vertices.size();
+    for (int i = 0; i < 4; ++i) {
+      MeshVertex v;
+      v.position = pos[i];
+      v.normal = n;
+      v.uv = uv[i];
+      m.vertices.push_back(v);
+    }
+    m.indices.push_back(base);
+    m.indices.push_back(base + 1);
+    m.indices.push_back(base + 2);
+    m.indices.push_back(base);
+    m.indices.push_back(base + 2);
+    m.indices.push_back(base + 3);
+  };
+
+  // Inner panel (+z, against the back): the art's top-left is world -x.
+  addFace(Vec3(0, 0, 1),
+          Vec3(-hx, top, hz), Vec3(hx, top, hz), Vec3(hx, bot, hz), Vec3(-hx, bot, hz),
+          kCapeInner);
+  // Outer panel (-z, seen from behind): mirrored across x so the art reads.
+  addFace(Vec3(0, 0, -1),
+          Vec3(hx, top, -hz), Vec3(-hx, top, -hz), Vec3(-hx, bot, -hz), Vec3(hx, bot, -hz),
+          kCapeOuter);
+  // The 1px edge strips.
+  addFace(Vec3(-1, 0, 0),
+          Vec3(-hx, top, hz), Vec3(-hx, top, -hz), Vec3(-hx, bot, -hz), Vec3(-hx, bot, hz),
+          kCapeLeft);
+  addFace(Vec3(1, 0, 0),
+          Vec3(hx, top, -hz), Vec3(hx, top, hz), Vec3(hx, bot, hz), Vec3(hx, bot, -hz),
+          kCapeRight);
+  addFace(Vec3(0, 1, 0),
+          Vec3(-hx, top, -hz), Vec3(hx, top, -hz), Vec3(hx, top, hz), Vec3(-hx, top, hz),
+          kCapeTop);
+  addFace(Vec3(0, -1, 0),
+          Vec3(-hx, bot, hz), Vec3(hx, bot, hz), Vec3(hx, bot, -hz), Vec3(-hx, bot, -hz),
+          kCapeBottom);
+
+  m.bounds = Aabb(Vec3(-hx, bot, -hz), Vec3(hx, top, hz));
+  return m;
+}
+
 }  // namespace
 
 GeometryId CosmeticAssetStore::BuiltinGeometry(BuiltinShape shape) {
@@ -316,6 +600,7 @@ GeometryId CosmeticAssetStore::BuiltinGeometry(BuiltinShape shape) {
     case BuiltinShape::Plane: m = MakePlane(1.0f, 1.0f, 4, 6); break;
     case BuiltinShape::Box:   m = MakeBox(1.0f, 1.0f, 1.0f); break;
     case BuiltinShape::Quad:  m = MakePlane(1.0f, 1.0f, 1, 1); break;
+    case BuiltinShape::Cape:  m = MakeCape(10.0f / 16.0f, 1.0f, 1.0f / 16.0f); break;
   }
   if (!m.valid()) return 0;
   std::lock_guard<std::mutex> lk(mutex_);
@@ -525,6 +810,271 @@ AssetLoadError CosmeticAssetLoader::ParseTexture(const std::string& text,
   return AssetLoadError::Ok;
 }
 
+bool CosmeticAssetLoader::IsBinaryAsset(const u8* data, size_t size) {
+  return data != nullptr && size >= 4 && data[0] == 'C' && data[1] == 'M' &&
+         data[2] == 'C' && data[3] == 'S';
+}
+
+AssetLoadError CosmeticAssetLoader::ParseBinary(const u8* data, size_t size,
+                                                MeshData* mesh,
+                                                TextureData* texture,
+                                                std::string* detail) {
+  auto fail = [&](AssetLoadError e, const std::string& why) {
+    if (detail) *detail = why;
+    return e;
+  };
+  if (!data) return fail(AssetLoadError::BadBinary, "no data");
+  if (!mesh) return fail(AssetLoadError::BadBinary, "no mesh output");
+
+  BinReader r;
+  r.data = data;
+  r.size = size;
+
+  const u8* magic = r.Take(4);
+  if (!magic || std::memcmp(magic, "CMCS", 4) != 0) {
+    return fail(AssetLoadError::BadBinary, "bad magic (want CMCS)");
+  }
+  const u16 version = r.U16();
+  const u8 slot = r.U8();
+  const u8 headerFlags = r.U8();
+  const size_t boneCount = r.U16();
+  const size_t materialCount = r.U16();
+  const size_t clipCount = r.U16();
+  const u8 textureFormat = r.U8();
+  (void)r.U8();   // reserved
+  const size_t vertexCount = r.U32();
+  const size_t indexCount = r.U32();
+  const u16 textureWidth = r.U16();
+  const u16 textureHeight = r.U16();
+  const size_t textureLength = r.U32();
+  if (r.bad || r.pos != kCmcsHeaderBytes) {
+    return fail(AssetLoadError::BadBinary, "truncated header");
+  }
+  if (version != kBinaryVersion) {
+    return fail(AssetLoadError::BadBinary, "unsupported binary version");
+  }
+  if (slot > 6) return fail(AssetLoadError::BadBinary, "unknown slot");
+  if (boneCount > kBinaryMaxBones || materialCount > kBinaryMaxMaterials ||
+      clipCount > kBinaryMaxClips || vertexCount > kBinaryMaxVertices ||
+      indexCount > kBinaryMaxIndices || textureLength > kBinaryMaxTextureBytes) {
+    return fail(AssetLoadError::TooLarge, "binary counts over a cap");
+  }
+  if (textureFormat > 1) {
+    return fail(AssetLoadError::BadBinary, "unknown texture format");
+  }
+  if (vertexCount == 0) return fail(AssetLoadError::BadBinary, "no vertices");
+  if (indexCount == 0 || indexCount % 3 != 0) {
+    return fail(AssetLoadError::BadBinary, "indices must be a non-empty multiple of 3");
+  }
+
+  // Refuse a blob whose header claims more bytes than the buffer can hold
+  // before reserving anything proportional to those counts.
+  const size_t fixedBytes = boneCount * kCmcsBoneBytes +
+                            vertexCount * kCmcsVertexBytes +
+                            indexCount * 4u + materialCount * kCmcsMaterialBytes +
+                            textureLength;
+  if (fixedBytes > r.size - r.pos) {
+    return fail(AssetLoadError::BadBinary, "truncated (counts exceed the buffer)");
+  }
+
+  struct Bone { u32 nameHash; i16 parent; f32 pivot[3]; f32 rest[3]; };
+  std::vector<Bone> bones;
+  bones.reserve(boneCount);
+  for (size_t i = 0; i < boneCount; ++i) {
+    Bone b{};
+    b.nameHash = r.U32();
+    b.parent = r.I16();
+    for (int k = 0; k < 3; ++k) if (!r.F32(&b.pivot[k])) break;
+    for (int k = 0; k < 3; ++k) if (!r.F32(&b.rest[k])) break;
+    if (r.bad) return fail(AssetLoadError::BadBinary, "truncated or non-finite bone");
+    if (b.parent < -1 || (b.parent >= 0 && (size_t)b.parent >= boneCount)) {
+      return fail(AssetLoadError::BadBinary, "bone parent out of range");
+    }
+    bones.push_back(b);
+  }
+
+  MeshData m;
+  m.name = "caramelcos";
+  m.vertices.reserve(vertexCount);
+  for (size_t i = 0; i < vertexCount; ++i) {
+    MeshVertex v;
+    f32 p[3], n[3], uv[2];
+    for (int k = 0; k < 3; ++k) if (!r.F32(&p[k])) break;
+    for (int k = 0; k < 3; ++k) if (!r.F32(&n[k])) break;
+    for (int k = 0; k < 2; ++k) if (!r.F32(&uv[k])) break;
+    const u16 boneIndex = r.U16();
+    const u16 materialIndex = r.U16();
+    if (r.bad) return fail(AssetLoadError::BadBinary, "truncated or non-finite vertex");
+    if (boneCount == 0 ? boneIndex != 0 : boneIndex >= boneCount) {
+      return fail(AssetLoadError::BadBinary, "vertex bone index out of range");
+    }
+    if (materialCount == 0 ? materialIndex != 0 : materialIndex >= materialCount) {
+      return fail(AssetLoadError::BadBinary, "vertex material index out of range");
+    }
+    v.position = Vec3(p[0], p[1], p[2]);
+    Vec3 normal(n[0], n[1], n[2]);
+    v.normal = normal.LengthSq() > 1e-12f ? normal.Normalized() : Vec3(0, 1, 0);
+    v.uv = Vec2(uv[0], uv[1]);
+    m.vertices.push_back(v);
+  }
+
+  m.indices.reserve(indexCount);
+  for (size_t i = 0; i < indexCount; ++i) {
+    const u32 index = r.U32();
+    if (r.bad) return fail(AssetLoadError::BadBinary, "truncated index");
+    if ((size_t)index >= vertexCount) {
+      return fail(AssetLoadError::BadBinary, "triangle index out of range");
+    }
+    m.indices.push_back(index);
+  }
+
+  m.materialFlags = headerFlags & 0x07u;
+  for (size_t i = 0; i < materialCount; ++i) {
+    const u8* rgba = r.Take(4);
+    const u8 flags = r.U8();
+    r.Skip(3);
+    if (r.bad || !rgba) return fail(AssetLoadError::BadBinary, "truncated material");
+    if (i == 0) {
+      m.baseColor[0] = rgba[0];
+      m.baseColor[1] = rgba[1];
+      m.baseColor[2] = rgba[2];
+      m.baseColor[3] = rgba[3];
+      m.materialFlags |= (u8)(flags & 0x07u);
+    }
+  }
+
+  for (size_t i = 0; i < clipCount; ++i) {
+    (void)r.U32();                       // clip name hash
+    const u16 keyCount = r.U16();
+    if (r.bad) return fail(AssetLoadError::BadBinary, "truncated clip");
+    for (size_t k = 0; k < keyCount; ++k) {
+      (void)r.U32();                     // time_ms
+      const u16 boneIndex = r.U16();
+      (void)r.U8();                      // kind
+      r.Skip(1);                         // reserved
+      f32 value[3];
+      for (int j = 0; j < 3; ++j) if (!r.F32(&value[j])) break;
+      if (r.bad) return fail(AssetLoadError::BadBinary, "truncated or non-finite keyframe");
+      if (boneCount == 0 ? boneIndex != 0 : boneIndex >= boneCount) {
+        return fail(AssetLoadError::BadBinary, "keyframe bone index out of range");
+      }
+    }
+  }
+
+  const u8* textureBytes = textureLength > 0 ? r.Take(textureLength) : nullptr;
+  if (textureLength > 0 && !textureBytes) {
+    return fail(AssetLoadError::BadBinary, "truncated texture");
+  }
+  if (r.bad || r.pos != size) {
+    return fail(AssetLoadError::BadBinary, "trailing bytes or truncated blob");
+  }
+
+  Vec3 mn = m.vertices[0].position, mx = mn;
+  for (const auto& v : m.vertices) {
+    mn = mn.Min(v.position);
+    mx = mx.Max(v.position);
+  }
+  m.bounds = Aabb(mn, mx);
+
+  if (texture) {
+    TextureData t;
+    if (textureLength > 0) {
+      t.name = m.name;
+      if (textureFormat == 1) {   // raw RGBA8
+        if (textureWidth == 0 || textureHeight == 0) {
+          return fail(AssetLoadError::BadBinary, "raw texture has no dimensions");
+        }
+        const size_t expected = (size_t)textureWidth * (size_t)textureHeight * 4u;
+        if (textureLength != expected) {
+          return fail(AssetLoadError::BadBinary,
+                      "raw RGBA length does not match width*height*4");
+        }
+        t.width = textureWidth;
+        t.height = textureHeight;
+        t.rgba.assign(textureBytes, textureBytes + textureLength);
+      } else {                    // embedded PNG
+        u32 pngW = 0, pngH = 0;
+        std::string why;
+        if (!DecodePngRgba8(textureBytes, textureLength, &t.rgba, &pngW, &pngH, &why)) {
+          return fail(AssetLoadError::BadTexture, why);
+        }
+        if ((textureWidth != 0 && textureWidth != pngW) ||
+            (textureHeight != 0 && textureHeight != pngH)) {
+          return fail(AssetLoadError::BadBinary, "PNG size disagrees with the header");
+        }
+        t.width = pngW;
+        t.height = pngH;
+      }
+      if (!t.valid()) return fail(AssetLoadError::BadTexture, "invalid embedded texture");
+    }
+    *texture = std::move(t);
+  }
+
+  if (!m.valid()) return fail(AssetLoadError::BadBinary, "mesh is not a triangle list");
+  *mesh = std::move(m);
+  if (detail) detail->clear();
+  return AssetLoadError::Ok;
+}
+
+AssetLoadError CosmeticAssetLoader::LoadBinaryAsset(const u8* data, size_t size,
+                                                    GeometryId* outMesh,
+                                                    TextureId* outTexture,
+                                                    std::string* detail) {
+  if (outMesh) *outMesh = 0;
+  if (outTexture) *outTexture = 0;
+  MeshData m;
+  TextureData t;
+  const AssetLoadError err = ParseBinary(data, size, &m, &t, detail);
+  if (err != AssetLoadError::Ok) return err;
+
+  if (m.vertices.size() > CosmeticAssetStore::kMaxVertices ||
+      m.indices.size() > CosmeticAssetStore::kMaxIndices) {
+    if (detail) *detail = "mesh over the store's vertex/index cap";
+    return AssetLoadError::TooLarge;
+  }
+  CosmeticAssetStore& store = CosmeticAssetStore::Instance();
+  const GeometryId gid = store.AddMesh(m);
+  if (gid == 0) {
+    if (detail) *detail = "store full or mesh over a cap";
+    return AssetLoadError::StoreFull;
+  }
+  TextureId tid = 0;
+  if (t.valid()) {
+    if (t.width > CosmeticAssetStore::kMaxTextureDim ||
+        t.height > CosmeticAssetStore::kMaxTextureDim) {
+      if (detail) *detail = "texture over the store's dimension cap";
+      return AssetLoadError::TooLarge;
+    }
+    tid = store.AddTexture(t);
+    if (tid == 0) {
+      if (detail) *detail = "store full or texture over a cap";
+      return AssetLoadError::StoreFull;
+    }
+  }
+  if (outMesh) *outMesh = gid;
+  if (outTexture) *outTexture = tid;
+  return AssetLoadError::Ok;
+}
+
+AssetLoadError CosmeticAssetLoader::LoadBinaryFile(const std::string& path,
+                                                   GeometryId* outMesh,
+                                                   TextureId* outTexture,
+                                                   std::string* detail) {
+  if (outMesh) *outMesh = 0;
+  if (outTexture) *outTexture = 0;
+  if (!fs_) {
+    if (detail) *detail = "no filesystem seam";
+    return AssetLoadError::Unreadable;
+  }
+  std::string bytes;
+  if (!fs_->ReadFile(path, &bytes)) {
+    if (detail) *detail = "cannot read file";
+    return AssetLoadError::Unreadable;
+  }
+  return LoadBinaryAsset((const u8*)bytes.data(), bytes.size(), outMesh, outTexture,
+                         detail);
+}
+
 AssetLoadError CosmeticAssetLoader::LoadMeshFile(const std::string& path,
                                                  GeometryId* out,
                                                  std::string* detail) {
@@ -537,6 +1087,9 @@ AssetLoadError CosmeticAssetLoader::LoadMeshFile(const std::string& path,
   if (!fs_->ReadFile(path, &text)) {
     if (detail) *detail = "cannot read file";
     return AssetLoadError::Unreadable;
+  }
+  if (IsBinaryAsset((const u8*)text.data(), text.size())) {
+    return LoadBinaryAsset((const u8*)text.data(), text.size(), out, nullptr, detail);
   }
   MeshData m;
   const AssetLoadError err = ParseMesh(text, &m, detail);
@@ -590,7 +1143,8 @@ CosmeticAssetLoader::LoadReport CosmeticAssetLoader::LoadDirectory(
   for (const std::string& name : names) {
     const bool isMesh = EndsWith(name, kMeshSuffix);
     const bool isTex = EndsWith(name, kTextureSuffix);
-    if (!isMesh && !isTex) continue;
+    const bool isBinary = EndsWith(name, kBinarySuffix);
+    if (!isMesh && !isTex && !isBinary) continue;
     if (tried >= kMaxFilesPerLoad) {
       report.truncated = true;
       break;
@@ -598,7 +1152,17 @@ CosmeticAssetLoader::LoadReport CosmeticAssetLoader::LoadDirectory(
     ++tried;
     const std::string path = dir + "/" + name;
     std::string detail;
-    if (isMesh) {
+    if (isBinary) {
+      GeometryId meshId = 0;
+      TextureId texId = 0;
+      if (LoadBinaryFile(path, &meshId, &texId, &detail) == AssetLoadError::Ok) {
+        ++report.meshes;
+        if (texId != 0) ++report.textures;
+      } else {
+        ++report.failed;
+        Log::Warn("CosmeticAssetLoader: %s refused: %s", path.c_str(), detail.c_str());
+      }
+    } else if (isMesh) {
       GeometryId id = 0;
       if (LoadMeshFile(path, &id, &detail) == AssetLoadError::Ok) {
         ++report.meshes;

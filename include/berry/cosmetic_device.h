@@ -174,6 +174,26 @@ class BERRY_API ICosmeticMeshBackend {
   virtual void Reset() {}
 };
 
+/// The material state one draw resolves to, from a `MeshData`'s `.caramelcos`
+/// flags and the draw item's tint. Pure, so the policy is tested on the host
+/// where there is no GL context; the GLES backend only applies it.
+struct BERRY_API CosmeticMaterialState {
+  bool doubleSided = false;
+  bool alphaCutout = false;
+  bool emissive = false;
+  /// The alpha below which a texel is discarded (0 when not cutting out).
+  f32 alphaCutoff = 0.0f;
+  /// Added to the shaded colour when `emissive` (zero otherwise).
+  Vec3 emissiveColor;
+  /// The item tint multiplied by the material's base colour.
+  Vec3 tint = Vec3(1, 1, 1);
+};
+
+/// Resolves `mesh.materialFlags`/`mesh.baseColor` and `itemTint` into the state
+/// a backend applies.
+BERRY_API CosmeticMaterialState ResolveMaterialState(const MeshData& mesh,
+                                                     const Vec3& itemTint);
+
 /// Instantiates the platform mesh backend. On device this is the GLES mesh
 /// path; on the host it is a null stub (name() == "null").
 BERRY_API ICosmeticMeshBackend* CreateCosmeticMeshBackend();

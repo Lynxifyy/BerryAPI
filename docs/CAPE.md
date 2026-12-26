@@ -151,3 +151,25 @@ the two script bindings.
 ```sh
 make build/test_test_cosmetic && ./build/test_test_cosmetic
 ```
+
+## The built-in cape mesh
+
+The `builtin.cape.red` asset no longer borrows the generic `Plane`. It uses
+`BuiltinShape::Cape`, a rigid `10×16×1`-pixel slab (`MakeCape` in
+`core/modules/cosmetic_assets.cpp`) that hangs from the shoulder hinge:
+
+* modelled in blocks: `10/16` wide, `1` tall, `1/16` deep;
+* top edge at `y = 0` (the hinge the bone transform places), hem at `y = -1`;
+* six faces UV-mapped from the official 64×32 unwrap — the `10×16` back and
+  inside panels plus the four `1×1`-wide edge strips — so an authored sheet
+  wraps the silhouette instead of sampling one hardcoded tint;
+* double-sided, because a slab this thin is seen from both sides.
+
+Because the geometry is real, an equipped cape draws through `cosmetic_gles.cpp`
+even if the preloader's image-swap seam misses: the render hook always has a
+slab to texture. The exact UV rects and the `FACE_OUTER`/`FACE_INNER` decision
+are documented in [`COSMETIC_BINARY_FORMAT.md`](COSMETIC_BINARY_FORMAT.md); the
+launcher's `CapeAtlas.java` carries the same constants.
+
+Packs compiled to `.caramelcos` carry their own mesh instead; the built-in is
+the fallback that makes a fresh client show a cape at all.

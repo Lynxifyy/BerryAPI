@@ -40,7 +40,7 @@ extern "C" {
 /// The cosmetic C ABI version. Independent of the global `BERRY_ABI_VERSION`:
 /// the surface may gain entry points without moving the engine config ABI.
 /// Bump whenever a struct here changes layout or a pointer's signature changes.
-#define BERRY_COSMETIC_ABI_VERSION 1
+#define BERRY_COSMETIC_ABI_VERSION 2
 
 /// The longest asset id a record carries, including the NUL. A longer id is
 /// truncated in `list` and refused by `equip`, so a hostile pack cannot inflate
@@ -77,6 +77,8 @@ typedef enum BerryCosmeticStatus {
   BERRY_COSMETIC_ALREADY_HOOKED = 11,
   /// The bone reader struct was null, too small, or ABI-mismatched.
   BERRY_COSMETIC_BAD_READER = 12,
+  /// A `.caramelcos` asset blob was malformed; nothing was registered.
+  BERRY_COSMETIC_BAD_ASSET = 13,
 } BerryCosmeticStatus;
 
 /// Mirrors `Berry::CosmeticSlot`. `BERRY_COSMETIC_SLOT_NONE` is 0; the values are
@@ -238,6 +240,16 @@ typedef struct BerryCosmeticApi {
   void (*clear_player_model_hook)(void);
   /// 1 when a player-model hook is installed.
   int32_t (*has_player_model_hook)(void);
+
+  //--- asset loading --------------------------------------------------------
+
+  /// Loads one `.caramelcos` (`CMCS`) byte buffer into the cosmetic asset
+  /// store, so a preloader can forward raw bytes without owning any cosmetic
+  /// parsing. On success writes the geometry and texture handles (each may be
+  /// null) and returns `BERRY_COSMETIC_OK`. Fail closed: a malformed blob
+  /// registers nothing and returns `BERRY_COSMETIC_BAD_ASSET`.
+  int32_t (*load_caramelcos)(const uint8_t* data, size_t size,
+                             uint64_t* out_geometry, uint64_t* out_texture);
 } BerryCosmeticApi;
 
 /// Maps a status to a short message for a diagnostics line. Never null.
@@ -259,6 +271,15 @@ BERRY_API uint32_t BERRY_CosmeticBoneReaderStructSize(void);
 /// returned pointer is stable for the process's lifetime; the host must check
 /// `size`/`abi_version` before using it.
 BERRY_API const BerryCosmeticApi* BERRY_GetCosmeticApi(void);
+
+/// Loads a `.caramelcos` buffer into the cosmetic asset store. Unlike the
+/// struct entry point, this does not require an attached engine (the store is
+/// process-global), which is what a bare preloader and the host tests use.
+/// Returns `BERRY_COSMETIC_OK` or a non-zero status; on failure nothing is
+/// registered and both handle outputs are zero.
+BERRY_API int32_t BERRY_LoadCaramelCos(const uint8_t* data, size_t size,
+                                       uint64_t* out_geometry,
+                                       uint64_t* out_texture);
 
 #ifdef __cplusplus
 }

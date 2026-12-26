@@ -15,6 +15,27 @@ PlayerModelHook* g_playerModelHook = nullptr;
 }  // namespace
 
 //----------------------------------------------------------------------------
+// Material state
+//----------------------------------------------------------------------------
+
+CosmeticMaterialState ResolveMaterialState(const MeshData& mesh,
+                                           const Vec3& itemTint) {
+  CosmeticMaterialState st;
+  const u8 flags = mesh.materialFlags;
+  st.doubleSided = (flags & kMaterialDoubleSided) != 0;
+  st.alphaCutout = (flags & kMaterialAlphaCutout) != 0;
+  st.emissive = (flags & kMaterialEmissive) != 0;
+  st.alphaCutoff = st.alphaCutout ? 0.5f : 0.0f;
+  st.tint = Vec3(itemTint.x * ((f32)mesh.baseColor[0] / 255.0f),
+                 itemTint.y * ((f32)mesh.baseColor[1] / 255.0f),
+                 itemTint.z * ((f32)mesh.baseColor[2] / 255.0f));
+  if (st.emissive) {
+    st.emissiveColor = Vec3(st.tint.x * 0.6f, st.tint.y * 0.6f, st.tint.z * 0.6f);
+  }
+  return st;
+}
+
+//----------------------------------------------------------------------------
 // PlayerModelSkeletonSource
 //----------------------------------------------------------------------------
 

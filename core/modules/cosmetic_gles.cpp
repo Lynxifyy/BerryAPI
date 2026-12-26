@@ -51,6 +51,7 @@ struct GlProcs {
   void (*(glUseProgram))(uint32_t);
   void (*(glUniformMatrix4fv))(int32_t, int32_t, uint8_t, const float*);
   void (*(glUniform4f))(int32_t, float, float, float, float);
+  void (*(glUniform1f))(int32_t, float);
   void (*(glUniform1i))(int32_t, int32_t);
 
   void (*(glGenBuffers))(int32_t, uint32_t*);
@@ -102,7 +103,7 @@ constexpr uint32_t kRgba          = 0x1908;
 constexpr uint32_t kTexture0      = 0x84C0;
 constexpr uint32_t kTextureMinFilter = 0x2801;
 constexpr uint32_t kTextureMagFilter = 0x2800;
-constexpr uint32_t kLinear        = 0x2601;
+constexpr uint32_t kNearest       = 0x2600;
 constexpr uint32_t kClampToEdge   = 0x812F;
 constexpr uint32_t kTextureWrapS  = 0x2802;
 constexpr uint32_t kTextureWrapT  = 0x2803;
@@ -123,6 +124,7 @@ constexpr uint32_t kTextureBinding2D = 0x8069;
 constexpr uint32_t kBlendSrcRgb      = 0x80C9;
 constexpr uint32_t kBlendDstRgb      = 0x80CA;
 constexpr uint32_t kDepthWriteMask   = 0x0B72;
+constexpr uint32_t kCullFaceMode     = 0x0B45;
 constexpr uint32_t kVertexArrayBinding = 0x85B5;
 
 const char* kVertSrc =
@@ -142,13 +144,17 @@ const char* kFragSrc =
     "varying vec2 vUv;\n"
     "varying vec3 vNormal;\n"
     "uniform vec4 uTint;\n"
+    "uniform vec4 uEmissive;\n"
     "uniform sampler2D uTex;\n"
     "uniform float uHasTex;\n"
+    "uniform float uAlphaCutoff;\n"
     "void main() {\n"
     "  vec3 n = normalize(vNormal);\n"
     "  float lit = 0.35 + 0.65 * abs(n.y);\n"   // a cheap top-down shade
     "  vec4 base = uHasTex > 0.5 ? texture2D(uTex, vUv) : vec4(1.0);\n"
-    "  gl_FragColor = base * uTint * vec4(lit, lit, lit, 1.0);\n"
+    "  if (base.a < uAlphaCutoff) discard;\n"    // alpha cutout (wings, ribbons)
+    "  vec3 rgb = base.rgb * uTint.rgb * lit + uEmissive.rgb;\n"
+    "  gl_FragColor = vec4(rgb, base.a * uTint.a);\n"
     "}\n";
 
 }  // namespace
@@ -183,6 +189,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     Load("glUseProgram", &gl_.glUseProgram);
     Load("glUniformMatrix4fv", &gl_.glUniformMatrix4fv);
     Load("glUniform4f", &gl_.glUniform4f);
+    Load("glUniform1f", &gl_.glUniform1f);
     Load("glUniform1i", &gl_.glUniform1i);
     Load("glGenBuffers", &gl_.glGenBuffers);
     Load("glBindBuffer", &gl_.glBindBuffer);
@@ -233,6 +240,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     float mvp[16];
     BuildMvp(item, mvp);
 
+    const CosmeticMaterialState mat = ResolveMaterialState(mesh, item.tint);
     uint32_t tex = 0;
     if (texture && texture->valid()) tex = TextureFor(item.texture, *texture);
 
@@ -242,7 +250,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     int32_t prevProg = 0, prevArrayBuf = 0, prevElemBuf = 0;
     int32_t prevActiveTex = (int32_t)kTexture0, prevTex = 0;
     int32_t prevBlendSrc = (int32_t)kSrcAlpha, prevBlendDst = (int32_t)kOneMinusSrcAlpha;
-    int32_t prevDepthMask = 1;
+    int32_t prevDepthMask = 1, prevCullMode = (int32_t)kBack;
     uint32_t prevVao = 0;
     bool hadBlend = false, hadDepth = false, hadCull = false;
     if (gl_.glGetIntegerv) {
@@ -254,6 +262,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
       gl_.glGetIntegerv(kBlendSrcRgb, &prevBlendSrc);
       gl_.glGetIntegerv(kBlendDstRgb, &prevBlendDst);
       gl_.glGetIntegerv(kDepthWriteMask, &prevDepthMask);
+      gl_.glGetIntegerv(kCullFaceMode, &prevCullMode);
       int32_t prevVaoValue = 0;
       gl_.glGetIntegerv(kVertexArrayBinding, &prevVaoValue);
       prevVao = (uint32_t)prevVaoValue;
@@ -272,8 +281,11 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
 
     gl_.glUseProgram(program_);
     gl_.glUniformMatrix4fv(mvpLoc_, 1, 0, mvp);
-    const f32 cr = item.tint.x, cg = item.tint.y, cb = item.tint.z;
+    const f32 cr = mat.tint.x, cg = mat.tint.y, cb = mat.tint.z;
     gl_.glUniform4f(tintLoc_, cr, cg, cb, 1.0f);
+    if (gl_.glUniform1f) gl_.glUniform1f(alphaCutoffLoc_, mat.alphaCutoff);
+    gl_.glUniform4f(emissiveLoc_, mat.emissiveColor.x, mat.emissiveColor.y,
+                    mat.emissiveColor.z, 0.0f);
     gl_.glUniform1i(hasTexLoc_, tex ? 1 : 0);
     if (tex) {
       gl_.glActiveTexture(kTexture0);
@@ -288,7 +300,14 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     gl_.glEnable(kDepthTest);
     gl_.glEnable(kBlend);
     gl_.glBlendFunc(kSrcAlpha, kOneMinusSrcAlpha);
-    gl_.glDisable(kCullFace);
+    // Wings, ribbons and thin membranes are double-sided; a closed box (a hat)
+    // is single-sided, so keep back-face culling on for it.
+    if (mat.doubleSided) {
+      gl_.glDisable(kCullFace);
+    } else {
+      gl_.glEnable(kCullFace);
+      gl_.glCullFace(kBack);
+    }
     gl_.glDepthMask(0);
 
     gl_.glBindBuffer(kArrayBuffer, gm->vbo);
@@ -310,6 +329,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     if (gl_.glGetIntegerv) {
       gl_.glDepthMask((uint8_t)(prevDepthMask ? 1 : 0));
       gl_.glBlendFunc((uint32_t)prevBlendSrc, (uint32_t)prevBlendDst);
+      gl_.glCullFace((uint32_t)prevCullMode);
       if (gl_.glActiveTexture) gl_.glActiveTexture((uint32_t)prevActiveTex);
       if (gl_.glBindTexture) gl_.glBindTexture(kTexture2D, (uint32_t)prevTex);
       gl_.glBindBuffer(kArrayBuffer, (uint32_t)prevArrayBuf);
@@ -394,8 +414,9 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     if (!name) return 0;
     gl_.glActiveTexture(kTexture0);
     gl_.glBindTexture(kTexture2D, name);
-    gl_.glTexParameteri(kTexture2D, kTextureMinFilter, kLinear);
-    gl_.glTexParameteri(kTexture2D, kTextureMagFilter, kLinear);
+    // GL_NEAREST: pixel art must stay crisp with zero bleeding between texels.
+    gl_.glTexParameteri(kTexture2D, kTextureMinFilter, kNearest);
+    gl_.glTexParameteri(kTexture2D, kTextureMagFilter, kNearest);
     gl_.glTexParameteri(kTexture2D, kTextureWrapS, kClampToEdge);
     gl_.glTexParameteri(kTexture2D, kTextureWrapT, kClampToEdge);
     gl_.glTexImage2D(kTexture2D, 0, (int32_t)kRgba, (int32_t)tex.width,
@@ -465,8 +486,10 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
     }
     mvpLoc_ = gl_.glGetUniformLocation(program_, "uMvp");
     tintLoc_ = gl_.glGetUniformLocation(program_, "uTint");
+    emissiveLoc_ = gl_.glGetUniformLocation(program_, "uEmissive");
     texLoc_ = gl_.glGetUniformLocation(program_, "uTex");
     hasTexLoc_ = gl_.glGetUniformLocation(program_, "uHasTex");
+    alphaCutoffLoc_ = gl_.glGetUniformLocation(program_, "uAlphaCutoff");
     return true;
   }
 
@@ -498,6 +521,7 @@ class GlesCosmeticMeshBackend final : public ICosmeticMeshBackend {
   uint32_t program_ = 0;
   uint32_t vao_ = 0;
   int32_t mvpLoc_ = -1, tintLoc_ = -1, texLoc_ = -1, hasTexLoc_ = -1;
+  int32_t emissiveLoc_ = -1, alphaCutoffLoc_ = -1;
   CameraState cam_;
   std::map<GeometryId, GpuMesh> meshes_;
   std::map<TextureId, uint32_t> textures_;

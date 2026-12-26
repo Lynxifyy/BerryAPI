@@ -270,6 +270,7 @@ size_t CosmeticRegistry::RegisterBuiltins() {
   // textures.
   CosmeticAssetStore& store = CosmeticAssetStore::Instance();
   const GeometryId plane = store.BuiltinGeometry(BuiltinShape::Plane);
+  const GeometryId cape = store.BuiltinGeometry(BuiltinShape::Cape);
   const GeometryId box = store.BuiltinGeometry(BuiltinShape::Box);
   const GeometryId quad = store.BuiltinGeometry(BuiltinShape::Quad);
   const TextureId red = store.BuiltinTexture(0xd23a3aff);
@@ -306,7 +307,7 @@ size_t CosmeticRegistry::RegisterBuiltins() {
   };
 
   const CosmeticAsset builtins[] = {
-      make("builtin.cape.red", CosmeticSlot::Back, Bone::Back, plane, red,
+      make("builtin.cape.red", CosmeticSlot::Back, Bone::Back, cape, red,
            Vec3(0, 0, -0.1f), 0.8f, "builtin.cape.flap", 1.0f, {"cape"}),
       make("builtin.wings.angel", CosmeticSlot::Shoulders, Bone::Torso, plane,
            white, Vec3(0, 0.4f, -0.1f), 0.6f, "builtin.cape.flap", 0.8f,

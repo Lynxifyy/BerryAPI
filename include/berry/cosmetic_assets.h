@@ -7,13 +7,18 @@
 // `IScriptFileSystem` seam, validated, and registered under the opaque
 // `GeometryId`/`TextureId` handles a `CosmeticAsset` already carries.
 //
-// Two document kinds, both versioned JSON so a creator can author them by hand
-// and a device build can route the read through the game's own file layer:
+// Three document kinds. Two are legacy versioned JSON, kept so existing packs
+// keep loading; the third is the binary format the launcher's `cos-pack`
+// compiler emits and the Rust `stage-core` decoder mirrors:
 //
+//   * `<name>.caramelcos` — a `CMCS` binary cosmetic: bones, a pre-triangulated
+//     mesh, materials, optional keyframe clips and an embedded PNG/RGBA texture.
+//     This is the format BerryAPI owns; see `docs/COSMETIC_BINARY_FORMAT.md` for
+//     the exact byte offsets.
 //   * `<name>.mesh.json`  — a triangle mesh: vertices (position, normal, UV)
-//     and a triangle-list index array.
+//     and a triangle-list index array (legacy).
 //   * `<name>.tex.json`   — an RGBA8 texture: width, height and a base64 pixel
-//     payload.
+//     payload (legacy).
 //
 // Fail closed, wholesale: a document that is malformed, names an unknown key,
 // carries a non-finite coordinate, an index out of range, an over-cap count or
@@ -49,12 +54,26 @@ struct BERRY_API MeshVertex {
   Vec2 uv;
 };
 
+/// Per-item material flags, matching the `.caramelcos` material block exactly.
+enum CosmeticMaterialFlags : u8 {
+  kMaterialEmissive = 1u << 0,
+  kMaterialDoubleSided = 1u << 1,
+  /// `.caramelcos` calls this "translucent": discard texels below the alpha
+  /// cutoff and blend what remains.
+  kMaterialAlphaCutout = 1u << 2,
+};
+
 /// A loaded triangle mesh.
 struct BERRY_API MeshData {
   std::string name;
   std::vector<MeshVertex> vertices;
   std::vector<u32> indices;   // triangle list: 3 per face
   Aabb bounds;                // local-space bounds, for culling
+  /// Material flags from a `.caramelcos` mesh (`CosmeticMaterialFlags`). Zero
+  /// for a JSON mesh, which has no material block.
+  u8 materialFlags = 0;
+  /// The first material's base colour (RGBA, 0..255). White for a JSON mesh.
+  u8 baseColor[4] = {255, 255, 255, 255};
   bool valid() const {
     return !vertices.empty() && !indices.empty() && indices.size() % 3 == 0;
   }
@@ -87,6 +106,7 @@ enum class AssetLoadError : u32 {
   MissingName,    // absent or empty `name`
   BadMesh,        // a vertex/normal/UV/index is malformed or out of range
   BadTexture,     // width/height/base64 payload is malformed or mismatched
+  BadBinary,      // a `.caramelcos` blob is malformed (magic/version/bounds)
   TooLarge,       // over a mesh/vertex/index/texture-dimension cap
   StoreFull,      // the mesh or texture store is at its cap
 };
@@ -101,9 +121,10 @@ const char* AssetLoadErrorName(AssetLoadError e);
 /// assets draw real geometry on a fresh client (nothing was registered for
 /// them, so a cape rendered nothing). Each shape is built once and cached.
 enum class BuiltinShape : u32 {
-  Plane,   // a subdivided quad in the XY plane — a cape or a pair of wings
+  Plane,   // a subdivided quad in the XY plane — a pair of wings
   Box,     // a unit cube — a hat
   Quad,    // a camera-facing billboard quad — an aura
+  Cape,    // a rigid 10x16x1 slab with the official 64x32 cape UV layout
 };
 
 /// Owns loaded meshes and textures behind opaque handles. Thread-safe: the
@@ -179,10 +200,24 @@ class BERRY_API CosmeticAssetLoader {
   /// extension keeps a directory load from picking up unrelated JSON.
   static constexpr const char* kMeshSuffix = ".mesh.json";
   static constexpr const char* kTextureSuffix = ".tex.json";
-  /// The only document format this build understands.
+  /// The binary cosmetic format `cos-pack` emits and `stage-core` mirrors.
+  static constexpr const char* kBinarySuffix = ".caramelcos";
+  /// The only JSON document format this build understands.
   static constexpr u32 kFormatVersion = 1;
+  /// The only `.caramelcos` (`CMCS`) version this build understands.
+  static constexpr u16 kBinaryVersion = 1;
   /// Caps so a hostile directory cannot exhaust the loader.
   static constexpr size_t kMaxFilesPerLoad = 512;
+
+  /// Structural caps of the `.caramelcos` format, matching the Rust decoder in
+  /// CaramelClient's `stage-core`. A count over one of these is refused before
+  /// any allocation.
+  static constexpr size_t kBinaryMaxBones = 256;
+  static constexpr size_t kBinaryMaxMaterials = 64;
+  static constexpr size_t kBinaryMaxClips = 256;
+  static constexpr size_t kBinaryMaxVertices = 1000000;
+  static constexpr size_t kBinaryMaxIndices = 3000000;
+  static constexpr size_t kBinaryMaxTextureBytes = 64u * 1024u * 1024u;
 
   /// `fs` is borrowed and must outlive the loader. `root` is the directory
   /// `LoadDirectory()` reads when called with no argument.
@@ -199,6 +234,32 @@ class BERRY_API CosmeticAssetLoader {
   /// Parses and validates a texture document WITHOUT touching the store.
   static AssetLoadError ParseTexture(const std::string& text, TextureData* out,
                                      std::string* detail = nullptr);
+
+  /// True when `data` begins with the `CMCS` magic, so a loader can pick the
+  /// binary path before trying JSON.
+  static bool IsBinaryAsset(const u8* data, size_t size);
+
+  /// Parses and validates a `.caramelcos` blob WITHOUT touching the store.
+  /// `mesh` receives the geometry (and its material flags/base colour);
+  /// `texture` receives the embedded texture (may be null when the caller only
+  /// wants the mesh). Fail closed: every count, offset, triangle index and
+  /// float is checked before a byte is trusted.
+  static AssetLoadError ParseBinary(const u8* data, size_t size, MeshData* mesh,
+                                    TextureData* texture,
+                                    std::string* detail = nullptr);
+
+  /// Parses and registers a `.caramelcos` blob into the store. On success
+  /// `outMesh`/`outTexture` hold the handles (each may be null). Handles are
+  /// never reused, so a stale id cannot address a different cosmetic.
+  static AssetLoadError LoadBinaryAsset(const u8* data, size_t size,
+                                        GeometryId* outMesh,
+                                        TextureId* outTexture,
+                                        std::string* detail = nullptr);
+
+  /// Reads a `.caramelcos` file through the seam and registers it.
+  AssetLoadError LoadBinaryFile(const std::string& path, GeometryId* outMesh,
+                                TextureId* outTexture,
+                                std::string* detail = nullptr);
 
   /// Reads, parses and registers a mesh file. On success `out` holds the
   /// handle. `detail` receives a human-readable reason on failure.
@@ -229,5 +290,15 @@ class BERRY_API CosmeticAssetLoader {
   IScriptFileSystem* fs_ = nullptr;
   std::string root_;
 };
+
+//----------------------------------------------------------------------------
+// Name hashing.
+//----------------------------------------------------------------------------
+
+/// FNV-1a (32-bit) of a name, the hash the `.caramelcos` bone and clip tables
+/// carry instead of strings. Exposed so a pack author and the loader can prove
+/// they agree; constants match CaramelClient's `stage_core::cosmetics`.
+BERRY_API u32 CosmeticNameHash(const char* name, size_t length);
+BERRY_API u32 CosmeticNameHash(const std::string& name);
 
 }  // namespace Berry

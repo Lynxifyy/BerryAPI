@@ -1,7 +1,7 @@
 # Cosmetic C ABI (design)
 
 Status: implemented in `include/berry/cosmetic_c.h` + `core/modules/cosmetic_c.cpp`.
-ABI: `BERRY_COSMETIC_ABI_VERSION` = 1 (independent of the global `BERRY_ABI_VERSION`).
+ABI: `BERRY_COSMETIC_ABI_VERSION` = 2 (independent of the global `BERRY_ABI_VERSION`).
 
 ## Problem
 
@@ -44,6 +44,7 @@ The surface (local player unless stated):
 | `set_local_only(v)` | local-only vs. rendering verified remote loadouts |
 | `stats(out)` | frames, submissions, skips, cache hits/misses, counts |
 | `set_player_model_hook(target, reader)` / `clear_player_model_hook()` / `has_player_model_hook()` | bone plumbing |
+| `load_caramelcos(data, size, out_geometry, out_texture)` | load one `.caramelcos` (`CMCS`) blob into the asset store |
 
 `slot` is a `BerryCosmeticSlotC` value (mirrors `CosmeticSlot`). `equip` takes an asset id
 only: the registry resolves the slot, so a host cannot equip into the wrong one.
@@ -111,3 +112,33 @@ The alternative — link the C++ surface (`_ZN5Berry*` is exported) — would pi
 BerryAPI's C++ ABI, its `std::string`/`std::function` layout, and its `libc++_shared`
 version. The whole point of the C ABI is that a launcher can ship a BerryAPI build it did not
 compile. Keeping the boundary at plain structs of function pointers preserves that.
+
+## Loading `.caramelcos` assets (ABI 2)
+
+ABI 2 adds `load_caramelcos` to the struct and a standalone
+`BERRY_LoadCaramelCos` export. A preloader (RustyLoader / SweetLoader) forwards
+the raw bytes `cos-pack` produced; it owns no parser, no geometry and no asset
+cache.
+
+```c
+int32_t (*load_caramelcos)(const uint8_t* data, size_t size,
+                           uint64_t* out_geometry, uint64_t* out_texture);
+```
+
+* `BERRY_COSMETIC_OK` on success, with the geometry/texture handles written
+  (each out pointer may be null).
+* `BERRY_COSMETIC_BAD_ARGUMENT` for a null/empty buffer.
+* `BERRY_COSMETIC_BAD_ASSET` when the blob is malformed (bad magic/version/slot,
+  truncation, trailing bytes, non-finite float, out-of-range index or bone, bad
+  texture). Nothing is registered on failure.
+* The standalone `BERRY_LoadCaramelCos` does **not** require an attached engine:
+  the asset store is process-global, so a host (and the host tests) can load a
+  cosmetic before or without an engine.
+
+The byte layout, validation rules, material flags and cape UVs are in
+[`COSMETIC_BINARY_FORMAT.md`](COSMETIC_BINARY_FORMAT.md).
+
+Bumping the struct layout is why the ABI version moved from 1 to 2; a host must
+read `BERRY_CosmeticAbiVersion()`/`BERRY_CosmeticStructSize()` before calling a
+pointer, so a v1 host against a v2 library is refused rather than misreading a
+function pointer.

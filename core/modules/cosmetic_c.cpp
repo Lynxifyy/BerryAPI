@@ -13,6 +13,7 @@
 #include "berry/cosmetic_c.h"
 
 #include "berry/client.h"
+#include "berry/cosmetic_assets.h"
 #include "berry/engine.h"
 #include "berry/hooks.h"
 #include "berry/logger.h"
@@ -344,6 +345,28 @@ int32_t HasPlayerModelHook(void) {
   return (c != nullptr && c->hasPlayerModelHook()) ? 1 : 0;
 }
 
+/// Loads one `.caramelcos` blob into the process-global asset store. Reached
+/// both from the C struct and from `BERRY_LoadCaramelCos`; deliberately does
+/// not require an attached engine, because the store outlives any one session.
+int32_t LoadCaramelCosBytes(const uint8_t* data, size_t size,
+                            uint64_t* outGeometry, uint64_t* outTexture) {
+  if (outGeometry) *outGeometry = 0;
+  if (outTexture) *outTexture = 0;
+  if (data == nullptr || size == 0) return BERRY_COSMETIC_BAD_ARGUMENT;
+  Berry::GeometryId geometry = 0;
+  Berry::TextureId texture = 0;
+  std::string detail;
+  const Berry::AssetLoadError err = Berry::CosmeticAssetLoader::LoadBinaryAsset(
+      (const Berry::u8*)data, size, &geometry, &texture, &detail);
+  if (err != Berry::AssetLoadError::Ok) {
+    Berry::Log::Warn("CosmeticC: .caramelcos refused: %s", detail.c_str());
+    return BERRY_COSMETIC_BAD_ASSET;
+  }
+  if (outGeometry) *outGeometry = (uint64_t)geometry;
+  if (outTexture) *outTexture = (uint64_t)texture;
+  return BERRY_COSMETIC_OK;
+}
+
 /// The process-lifetime surface. Its pointers are set once, so a host may cache
 /// it after the size/abi check.
 const BerryCosmeticApi kApi = {
@@ -368,6 +391,7 @@ const BerryCosmeticApi kApi = {
     &SetPlayerModelHook,
     &ClearPlayerModelHook,
     &HasPlayerModelHook,
+    &LoadCaramelCosBytes,
 };
 
 }  // namespace
@@ -389,6 +413,7 @@ BERRY_API const char* BERRY_CosmeticStatusName(int32_t status) {
     case BERRY_COSMETIC_HOOK_REFUSED: return "hook refused";
     case BERRY_COSMETIC_ALREADY_HOOKED: return "already hooked";
     case BERRY_COSMETIC_BAD_READER: return "bad reader";
+    case BERRY_COSMETIC_BAD_ASSET: return "bad cosmetic asset";
     default: return "unknown status";
   }
 }
@@ -410,6 +435,12 @@ BERRY_API const BerryCosmeticApi* BERRY_GetCosmeticApi(void) {
   // non-null pointer would otherwise call into a service that does not exist.
   if (Client() == nullptr) return nullptr;
   return &kApi;
+}
+
+BERRY_API int32_t BERRY_LoadCaramelCos(const uint8_t* data, size_t size,
+                                       uint64_t* out_geometry,
+                                       uint64_t* out_texture) {
+  return LoadCaramelCosBytes(data, size, out_geometry, out_texture);
 }
 
 }  // extern "C"
