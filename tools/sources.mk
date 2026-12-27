@@ -100,6 +100,7 @@ CORE_SRC := \
   core/script/packet_capture.cpp \
   core/script/record.cpp \
   core/replay/replay_format.cpp \
+  core/replay/crpl2.cpp \
   core/replay/replay_capture.cpp \
   core/replay/replay_world.cpp \
   core/replay/replay_review.cpp \
@@ -307,6 +308,8 @@ TEST_SRC := \
   tests/test_room_token.cpp \
   tests/test_multicast_lock.cpp \
   tests/test_replay_format.cpp \
+  tests/test_crpl2.cpp \
+  tests/test_crpl2_fuzz.cpp \
   tests/test_replay_fuzz.cpp \
   tests/test_replay_capture.cpp \
   tests/test_replay_c.cpp \

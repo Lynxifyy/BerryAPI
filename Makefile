@@ -2,7 +2,7 @@
 # Produces tests/berry_tests binary that runs every module's test suite.
 
 CXX      ?= g++
-CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2 -g -Iinclude -Ithird_party/ed25519 $(MBEDTLS_INCLUDES) $(LZ4_INCLUDES) $(LUAU_INCLUDES) -DBERRY_THREAD_ASSERT
+CXXFLAGS ?= -std=c++17 -Wall -Wextra -O2 -g -Iinclude -Ithird_party/ed25519 $(MBEDTLS_INCLUDES) $(LZ4_INCLUDES) $(LUAU_INCLUDES) -DBERRY_THREAD_ASSERT -DBERRY_FEATURE_REPLAY_CRPL2=1
 LDFLAGS  ?= -pthread
 
 # Header dependency tracking. Without it, editing a header leaves every object
@@ -75,7 +75,7 @@ TEST_BINS := $(TEST_SRC:tests/%.cpp=build/test_%)
 # test build's server-capable config); a mismatch changes struct layouts and
 # fails at runtime. So the test build recompiles that one file too.
 TEST_TLS_OBJ := build/testcfg/core/net/tls.o
-TEST_CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -g -Iinclude -Ithird_party/ed25519 $(MBEDTLS_TEST_INCLUDES) $(LUAU_INCLUDES) -DBERRY_THREAD_ASSERT
+TEST_CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -g -Iinclude -Ithird_party/ed25519 $(MBEDTLS_TEST_INCLUDES) $(LUAU_INCLUDES) -DBERRY_THREAD_ASSERT -DBERRY_FEATURE_REPLAY_CRPL2=1
 TEST_CORE_OBJ := $(filter-out $(MBEDTLS_OBJ) core/net/tls.o,$(CORE_OBJ)) $(MBEDTLS_TEST_OBJ) $(TEST_TLS_OBJ)
 
 all: test
@@ -176,7 +176,7 @@ test: idl-check check-signer check-sigpack-signer check-sources check-android-so
 # The flag is clang-only (gcc rejects the name), so add it only for clang.
 SAN_FUNCTION_FLAG := $(if $(findstring clang,$(CXX)),-fno-sanitize=function,)
 SAN_CXXFLAGS := -std=c++17 -Wall -Wextra -O1 -g -Iinclude -Ithird_party/ed25519 $(MBEDTLS_INCLUDES) $(LZ4_INCLUDES) $(LUAU_INCLUDES) \
-                -DBERRY_THREAD_ASSERT \
+                -DBERRY_THREAD_ASSERT -DBERRY_FEATURE_REPLAY_CRPL2=1 \
                 -fsanitize=address,undefined $(SAN_FUNCTION_FLAG) -fno-omit-frame-pointer
 SAN_LDFLAGS  := -pthread -fsanitize=address,undefined
 SAN_TEST_OBJ := $(patsubst tests/%.cpp,build/san/tests/%.o,$(TEST_SRC))
